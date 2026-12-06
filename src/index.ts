@@ -10,6 +10,7 @@ import {
 import { parseTargetsRegistry } from "./domain/target-config.js";
 import type { Env } from "./env.js";
 import { handleMcpRequest } from "./mcp/handler.js";
+import { handleOnboardingRequest } from "./onboarding/routes.js";
 import { createDefaultToolRegistry } from "./tools/registry.js";
 
 export { IncidentSession } from "./runtime/incident-session.js";
@@ -95,6 +96,11 @@ export default {
         DEFAULT_TOOL_REGISTRY,
         () => ({ targets: parseTargetsRegistry(env.TARGETS_REGISTRY_JSON) }),
       );
+    }
+
+    const onboardingResponse = await handleOnboardingRequest(request, env);
+    if (onboardingResponse) {
+      return onboardingResponse;
     }
 
     return Response.json({ error: "not_found" }, { status: 404 });

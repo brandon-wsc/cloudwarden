@@ -89,8 +89,12 @@ async function verifyRs256Signature(
     ["verify"],
   );
   const data = new TextEncoder().encode(signingInput);
-  const sig = decodeBase64Url(signatureB64);
-  return crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, sig, data);
+  try {
+    const sig = decodeBase64Url(signatureB64);
+    return await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, sig, data);
+  } catch {
+    return false;
+  }
 }
 
 function parseJwtSegments(
