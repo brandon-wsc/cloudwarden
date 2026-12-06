@@ -72,6 +72,10 @@ class MemoryTenantStore implements TenantStore {
     return this.tenants.get(tenantId) ?? null;
   }
 
+  async listTenants(): Promise<readonly Tenant[]> {
+    return [...this.tenants.values()];
+  }
+
   async updateTenantAiBudget(
     tenantId: string,
     dailyBudgetUsd: number,

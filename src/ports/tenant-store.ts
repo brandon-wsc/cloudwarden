@@ -56,6 +56,8 @@ export interface TenantStore {
 
   getTenant(tenantId: string): Promise<Tenant | null>;
 
+  listTenants(): Promise<readonly Tenant[]>;
+
   updateTenantAiBudget(tenantId: string, dailyBudgetUsd: number): Promise<void>;
 
   saveConnection(

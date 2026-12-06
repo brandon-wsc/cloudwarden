@@ -7,6 +7,7 @@ import {
   MemoryEventDedupStore,
   type ChannelInboundEvent,
 } from "./channels/types.js";
+import { runScheduledDetection } from "./detection/cron-runner.js";
 import { parseTargetsRegistry } from "./domain/target-config.js";
 import type { Env } from "./env.js";
 import { handleMcpRequest } from "./mcp/handler.js";
@@ -108,9 +109,9 @@ export default {
 
   async scheduled(
     _controller: ScheduledController,
-    _env: Env,
-    _ctx: ExecutionContext,
+    env: Env,
+    ctx: ExecutionContext,
   ): Promise<void> {
-    // Deterministic FinOps/AIOps telemetry checks (zero LLM, ADR 0004) land in PR 2.
+    ctx.waitUntil(runScheduledDetection(env));
   },
 } satisfies ExportedHandler<Env>;
