@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cloudwarden",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": {
+    "enabled": true
+  },
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "INCIDENT_SESSION",
+        "class_name": "IncidentSession"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["IncidentSession"]
+    }
+  ],
+  "workflows": [
+    {
+      "name": "remediation-workflow",
+      "binding": "REMEDIATION_WORKFLOW",
+      "class_name": "RemediationWorkflow"
+    }
+  ]
+}

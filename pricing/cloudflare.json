@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "provider": "cloudflare",
+  "currency": "USD",
+  "pricing_as_of": "2026-12-01",
+  "disclaimer": "Published unit-price estimates for FinOps runway tracking; not live Cloudflare billing invoices.",
+  "sources": [
+    "https://developers.cloudflare.com/workers/platform/pricing/",
+    "https://developers.cloudflare.com/d1/platform/pricing/",
+    "https://developers.cloudflare.com/vectorize/platform/pricing/",
+    "https://developers.cloudflare.com/workers-ai/platform/pricing/",
+    "https://developers.cloudflare.com/analytics/analytics-engine/pricing/"
+  ],
+  "metrics": {
+    "workers_requests": {
+      "unit_label": "requests",
+      "unit_divisor": 1000000,
+      "free_allowance": 100000,
+      "free_period": "day",
+      "paid_included": 10000000,
+      "paid_period": "month",
+      "overage_usd_per_unit": 0.3
+    },
+    "workers_cpu_ms": {
+      "unit_label": "CPU ms",
+      "unit_divisor": 1000000,
+      "free_allowance": 0,
+      "free_period": "day",
+      "paid_included": 30000000,
+      "paid_period": "month",
+      "overage_usd_per_unit": 0.02
+    },
+    "d1_rows_read": {
+      "unit_label": "rows read",
+      "unit_divisor": 1000000,
+      "free_allowance": 5000000,
+      "free_period": "day",
+      "paid_included": 25000000000,
+      "paid_period": "month",
+      "overage_usd_per_unit": 0.001
+    },
+    "d1_rows_written": {
+      "unit_label": "rows written",
+      "unit_divisor": 1000000,
+      "free_allowance": 100000,
+      "free_period": "day",
+      "paid_included": 50000000,
+      "paid_period": "month",
+      "overage_usd_per_unit": 1.0
+    },
+    "vectorize_queried_dimensions": {
+      "unit_label": "queried vector dimensions",
+      "unit_divisor": 1000000,
+      "free_allowance": 30000000,
+      "free_period": "month",
+      "paid_included": 50000000,
+      "paid_period": "month",
+      "overage_usd_per_unit": 0.01
+    },
+    "vectorize_stored_dimensions": {
+      "unit_label": "stored vector dimensions",
+      "unit_divisor": 100000000,
+      "free_allowance": 5000000,
+      "free_period": "month",
+      "paid_included": 10000000,
+      "paid_period": "month",
+      "overage_usd_per_unit": 0.05
+    },
+    "workers_ai_neurons": {
+      "unit_label": "neurons",
+      "unit_divisor": 1000,
+      "free_allowance": 10000,
+      "free_period": "day",
+      "paid_included": 10000,
+      "paid_period": "day",
+      "overage_usd_per_unit": 0.011
+    },
+    "analytics_engine_data_points": {
+      "unit_label": "data points written",
+      "unit_divisor": 1000000,
+      "free_allowance": 100000,
+      "free_period": "day",
+      "paid_included": 10000000,
+      "paid_period": "month",
+      "overage_usd_per_unit": 0.25
+    },
+    "analytics_engine_queries": {
+      "unit_label": "read queries",
+      "unit_divisor": 1000000,
+      "free_allowance": 10000,
+      "free_period": "day",
+      "paid_included": 1000000,
+      "paid_period": "month",
+      "overage_usd_per_unit": 1.0
+    }
+  }
+}
