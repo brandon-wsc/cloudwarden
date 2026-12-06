@@ -34,9 +34,9 @@ Cloudflare-native FinOps and AIOps control plane (TypeScript on Cloudflare Worke
 ## Quick commands
 
 ```bash
-# Populated once the Worker package is scaffolded:
-# pnpm install
-# pnpm test
-# pnpm typecheck
-# pnpm dev
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm dev
 ```
