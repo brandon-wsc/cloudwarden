@@ -184,4 +184,88 @@ describe("Cloudflare read-only token verifier", () => {
       expect(emptyRes.code).toBe("write_scope_rejected");
     }
   });
+
+  it("rejects non-allowlisted permission names that contain the word Read", async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/user/tokens/verify")) {
+        return jsonResponse({
+          success: true,
+          result: { id: "tok_tricky", status: "active" },
+        });
+      }
+      if (url.endsWith("/user/tokens/tok_tricky")) {
+        return jsonResponse({
+          success: true,
+          result: {
+            policies: [
+              {
+                effect: "allow",
+                permission_groups: [
+                  { id: "99", name: "Workers Read and Publish" },
+                ],
+              },
+            ],
+          },
+        });
+      }
+      return jsonResponse({ success: true, result: { id: "acct_1" } });
+    };
+
+    const result = await verifyReadOnlyCloudflareToken(
+      "cf-tricky-token",
+      "acct_1",
+      mockFetch,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("write_scope_rejected");
+    }
+  });
+
+  it("verifies account-owned read-only tokens via account token endpoints", async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/user/tokens/verify")) {
+        return jsonResponse({ success: false }, 401);
+      }
+      if (url.endsWith("/accounts/acct_1/tokens/verify")) {
+        return jsonResponse({
+          success: true,
+          result: { id: "atok_456", status: "active" },
+        });
+      }
+      if (url.endsWith("/accounts/acct_1/tokens/atok_456")) {
+        return jsonResponse({
+          success: true,
+          result: {
+            policies: [
+              {
+                effect: "allow",
+                permission_groups: [
+                  { id: "1", name: "Account Analytics Read" },
+                  { id: "2", name: "Account API Tokens Read" },
+                ],
+              },
+            ],
+          },
+        });
+      }
+      if (url.endsWith("/accounts/acct_1")) {
+        return jsonResponse({ success: true, result: { id: "acct_1" } });
+      }
+      return jsonResponse({ success: false }, 404);
+    };
+
+    const result = await verifyReadOnlyCloudflareToken(
+      "cfat_account_ro_token",
+      "acct_1",
+      mockFetch,
+    );
+    expect(result).toEqual({
+      ok: true,
+      tokenId: "atok_456",
+      permissionNames: ["Account Analytics Read", "Account API Tokens Read"],
+    });
+  });
 });

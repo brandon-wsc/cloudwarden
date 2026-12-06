@@ -61,6 +61,7 @@ class MemoryTenantStore implements TenantStore {
       owner_github_user_id: input.github_user_id,
       owner_github_login: input.github_login,
       ai_daily_budget_usd: 2.0,
+      session_version: 1,
       created_at: now,
       updated_at: now,
     };
@@ -87,6 +88,14 @@ class MemoryTenantStore implements TenantStore {
         ai_daily_budget_usd: dailyBudgetUsd,
       });
     }
+  }
+
+  async incrementSessionVersion(tenantId: string): Promise<number> {
+    const existing = this.tenants.get(tenantId);
+    if (!existing) return 0;
+    const next = existing.session_version + 1;
+    this.tenants.set(tenantId, { ...existing, session_version: next });
+    return next;
   }
 
   async saveConnection(
@@ -145,6 +154,19 @@ class MemoryTenantStore implements TenantStore {
       },
       MASTER_KEY,
       aad,
+    );
+  }
+
+  async hasConnection(
+    tenantId: string,
+    provider: ConnectionProvider,
+    externalId: string,
+  ): Promise<boolean> {
+    return [...this.connections.values()].some(
+      (c) =>
+        c.summary.tenant_id === tenantId &&
+        c.summary.provider === provider &&
+        c.summary.external_id === externalId,
     );
   }
 
@@ -209,6 +231,23 @@ class MemoryTenantStore implements TenantStore {
     return this.approvers.delete(`${tenantId}:${channelKind}:${channelUserId}`);
   }
 
+  async isChannelApproverByExternalId(
+    provider: ConnectionProvider,
+    externalId: string,
+    channelKind: ChannelKind,
+    channelUserId: string,
+  ): Promise<boolean> {
+    const conn = [...this.connections.values()].find(
+      (c) =>
+        c.summary.provider === provider &&
+        c.summary.external_id === externalId,
+    );
+    if (!conn) return false;
+    return this.approvers.has(
+      `${conn.summary.tenant_id}:${channelKind}:${channelUserId}`,
+    );
+  }
+
   async createOAuthState(input: {
     readonly provider: OAuthStateProvider;
     readonly tenant_id?: string | null;
@@ -234,6 +273,17 @@ class MemoryTenantStore implements TenantStore {
     if (!rec || rec.provider !== expectedProvider) return null;
     this.states.delete(stateNonce);
     return rec;
+  }
+
+  async purgeExpiredOAuthStates(nowSeconds = 0): Promise<number> {
+    let purged = 0;
+    for (const [nonce, rec] of this.states.entries()) {
+      if (rec.expires_at <= nowSeconds) {
+        this.states.delete(nonce);
+        purged += 1;
+      }
+    }
+    return purged;
   }
 
   async getAiDailySpend(tenantId: string, spendDate: string): Promise<number> {
@@ -336,7 +386,7 @@ describe("Onboarding routes & Lite Web UI", () => {
     expect(unconfigured?.status).toBe(503);
   });
 
-  it("completes GitHub OAuth login and blocks OAuth state replay", async () => {
+  it("completes GitHub OAuth login via stateless signed state cookie and rejects missing or mismatched state", async () => {
     const store = new MemoryTenantStore();
     const env = makeEnv();
     const oauthClient = makeMockOAuthClient();
@@ -344,15 +394,30 @@ describe("Onboarding routes & Lite Web UI", () => {
     const startRes = await handleOnboardingRequest(
       new Request("https://cloudwarden.example.com/auth/github/start"),
       env,
-      { store, oauthClient },
+      { store, oauthClient, nowSeconds: () => 1000 },
     );
     expect(startRes?.status).toBe(302);
+    expect(store.states.size).toBe(0);
     const redirectUrl = new URL(startRes!.headers.get("location")!);
     const state = redirectUrl.searchParams.get("state")!;
     expect(state).toBeTruthy();
+    const stateSetCookie = startRes!.headers.get("set-cookie") ?? "";
+    const stateCookiePair = stateSetCookie.split(";")[0]!;
+    expect(stateCookiePair).toContain("cw_oauth_state=");
+
+    // Missing cookie fails closed with 400
+    const missingCookieRes = await handleOnboardingRequest(
+      new Request(
+        `https://cloudwarden.example.com/auth/github/callback?code=abc&state=${state}`,
+      ),
+      env,
+      { store, oauthClient, nowSeconds: () => 1000 },
+    );
+    expect(missingCookieRes?.status).toBe(400);
 
     const callbackReq = new Request(
       `https://cloudwarden.example.com/auth/github/callback?code=abc&state=${state}`,
+      { headers: { cookie: stateCookiePair } },
     );
     const cbRes = await handleOnboardingRequest(callbackReq, env, {
       store,
@@ -365,14 +430,15 @@ describe("Onboarding routes & Lite Web UI", () => {
     expect(cookie).toContain(`${SESSION_COOKIE_NAME}=`);
     expect(cookie).toContain("HttpOnly");
     expect(cookie).toContain("Secure");
+    expect(cookie).toContain("cw_oauth_state=; HttpOnly; SameSite=Lax; Path=/auth/github/callback; Max-Age=0");
 
-    // Replaying the consumed state must fail closed with 400
-    const replayRes = await handleOnboardingRequest(callbackReq, env, {
+    // Expired state cookie fails closed with 400
+    const expiredRes = await handleOnboardingRequest(callbackReq, env, {
       store,
       oauthClient,
-      nowSeconds: () => 1000,
+      nowSeconds: () => 2000,
     });
-    expect(replayRes?.status).toBe(400);
+    expect(expiredRes?.status).toBe(400);
   });
 
   it("enforces CSRF, rejects write-scoped CF tokens, and never leaks secrets into Lite UI", async () => {
@@ -387,6 +453,7 @@ describe("Onboarding routes & Lite Web UI", () => {
         tenant_id: tenant.tenant_id,
         github_user_id: "1001",
         github_login: "brandon-wsc",
+        sv: 1,
         exp: 999999,
       },
       SESSION_SECRET,
@@ -496,6 +563,7 @@ describe("Onboarding routes & Lite Web UI", () => {
         tenant_id: tenantB.tenant_id,
         github_user_id: "2",
         github_login: "bob",
+        sv: 1,
         exp: 999999,
       },
       SESSION_SECRET,
@@ -544,6 +612,7 @@ describe("Onboarding routes & Lite Web UI", () => {
         tenant_id: tenantB.tenant_id,
         github_user_id: "2",
         github_login: "bob",
+        sv: 1,
         exp: 999999,
       },
       SESSION_SECRET,
@@ -584,12 +653,21 @@ describe("Onboarding routes & Lite Web UI", () => {
     expect(badBodyRes?.status).toBe(400);
 
     // Failed upstream OAuth exchange returns controlled 400 (never 500)
-    const loginState = await store.createOAuthState({
-      provider: "github_login",
-    });
+    const loginStartRes = await handleOnboardingRequest(
+      new Request("https://cloudwarden.example.com/auth/github/start"),
+      env,
+      { store, nowSeconds: () => 1000 },
+    );
+    const loginState = new URL(
+      loginStartRes!.headers.get("location")!,
+    ).searchParams.get("state")!;
+    const loginStateCookie = (
+      loginStartRes!.headers.get("set-cookie") ?? ""
+    ).split(";")[0]!;
     const failedExchangeRes = await handleOnboardingRequest(
       new Request(
-        `https://cloudwarden.example.com/auth/github/callback?code=bad&state=${loginState.state_nonce}`,
+        `https://cloudwarden.example.com/auth/github/callback?code=bad&state=${loginState}`,
+        { headers: { cookie: loginStateCookie } },
       ),
       env,
       {
@@ -603,5 +681,129 @@ describe("Onboarding routes & Lite Web UI", () => {
       },
     );
     expect(failedExchangeRes?.status).toBe(400);
+  });
+
+  it("rejects /app/targets when tenant has no verified Cloudflare connection for the account", async () => {
+    const store = new MemoryTenantStore();
+    const tenant = await store.upsertTenantByGithubOwner({
+      github_user_id: "77",
+      github_login: "target-user",
+    });
+    const env = makeEnv();
+    const token = await createSessionToken(
+      {
+        tenant_id: tenant.tenant_id,
+        github_user_id: "77",
+        github_login: "target-user",
+        sv: 1,
+        exp: 999999,
+      },
+      SESSION_SECRET,
+    );
+    const csrf = await deriveCsrfToken(token, SESSION_SECRET);
+    const form = new FormData();
+    form.set("_csrf", csrf);
+    form.set("target_id", "prod-api");
+    form.set("github_repo", "acme/prod-api");
+    form.set("default_branch", "main");
+    form.set("cloudflare_account_id", "acct_unowned");
+
+    const res = await handleOnboardingRequest(
+      new Request("https://cloudwarden.example.com/app/targets", {
+        method: "POST",
+        headers: { cookie: `${SESSION_COOKIE_NAME}=${token}` },
+        body: form,
+      }),
+      env,
+      { store, nowSeconds: () => 1000 },
+    );
+    expect(res?.status).toBe(400);
+    expect(await store.listTargets(tenant.tenant_id)).toHaveLength(0);
+
+    await store.saveConnection(tenant.tenant_id, {
+      provider: "cloudflare",
+      external_id: "acct_unowned",
+      display_label: "Verified CF",
+      secret_plaintext: "cf-secret-token",
+    });
+    const okForm = new FormData();
+    okForm.set("_csrf", csrf);
+    okForm.set("target_id", "prod-api");
+    okForm.set("github_repo", "acme/prod-api");
+    okForm.set("default_branch", "main");
+    okForm.set("cloudflare_account_id", "acct_unowned");
+    const okRes = await handleOnboardingRequest(
+      new Request("https://cloudwarden.example.com/app/targets", {
+        method: "POST",
+        headers: { cookie: `${SESSION_COOKIE_NAME}=${token}` },
+        body: okForm,
+      }),
+      env,
+      { store, nowSeconds: () => 1000 },
+    );
+    expect(okRes?.status).toBe(302);
+    expect(await store.listTargets(tenant.tenant_id)).toHaveLength(1);
+  });
+
+  it("revokes prior session cookies on logout", async () => {
+    const store = new MemoryTenantStore();
+    const tenant = await store.upsertTenantByGithubOwner({
+      github_user_id: "88",
+      github_login: "logout-user",
+    });
+    const env = makeEnv();
+    const token = await createSessionToken(
+      {
+        tenant_id: tenant.tenant_id,
+        github_user_id: "88",
+        github_login: "logout-user",
+        sv: 1,
+        exp: 999999,
+      },
+      SESSION_SECRET,
+    );
+    const csrf = await deriveCsrfToken(token, SESSION_SECRET);
+    const cookieHeader = `${SESSION_COOKIE_NAME}=${token}`;
+
+    const logoutForm = new FormData();
+    logoutForm.set("_csrf", csrf);
+    const logoutRes = await handleOnboardingRequest(
+      new Request("https://cloudwarden.example.com/auth/logout", {
+        method: "POST",
+        headers: { cookie: cookieHeader },
+        body: logoutForm,
+      }),
+      env,
+      { store, nowSeconds: () => 1000 },
+    );
+    expect(logoutRes?.status).toBe(302);
+
+    const reusedRes = await handleOnboardingRequest(
+      new Request("https://cloudwarden.example.com/app", {
+        headers: { cookie: cookieHeader },
+      }),
+      env,
+      { store, nowSeconds: () => 1000 },
+    );
+    expect(reusedRes?.status).toBe(302);
+    expect(reusedRes?.headers.get("location")).toBe("/login");
+  });
+
+  it("fails closed with 503 when APP_BASE_URL is missing in hosted mode and writes zero D1 rows on /auth/github/start", async () => {
+    const store = new MemoryTenantStore();
+    const missingBaseRes = await handleOnboardingRequest(
+      new Request("https://evil.example.com/auth/github/start"),
+      makeEnv({ APP_BASE_URL: undefined }),
+      { store, nowSeconds: () => 1000 },
+    );
+    expect(missingBaseRes?.status).toBe(503);
+
+    const startRes = await handleOnboardingRequest(
+      new Request("https://cloudwarden.example.com/auth/github/start"),
+      makeEnv(),
+      { store, nowSeconds: () => 1000 },
+    );
+    expect(startRes?.status).toBe(302);
+    expect(store.states.size).toBe(0);
   });
 });

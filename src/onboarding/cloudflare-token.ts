@@ -2,19 +2,66 @@ import { z } from "zod";
 
 const CF_API_BASE = "https://api.cloudflare.com/client/v4";
 
-const READONLY_PERMISSION_GROUPS = [
-  { key: "account_analytics", type: "read" },
-  { key: "workers_scripts", type: "read" },
-  { key: "d1", type: "read" },
-  { key: "workers_kv_storage", type: "read" },
-  { key: "workers_r2", type: "read" },
-  { key: "billing", type: "read" },
-  { key: "api_tokens", type: "read" },
-] as const;
+interface ReadOnlyPermissionSpec {
+  readonly key: string;
+  readonly type: "read";
+  readonly canonicalNames: readonly string[];
+}
+
+const READONLY_PERMISSION_SPECS: readonly ReadOnlyPermissionSpec[] = [
+  {
+    key: "account_analytics",
+    type: "read",
+    canonicalNames: ["Account Analytics Read"],
+  },
+  {
+    key: "workers_scripts",
+    type: "read",
+    canonicalNames: ["Workers Scripts Read"],
+  },
+  {
+    key: "d1",
+    type: "read",
+    canonicalNames: ["D1 Read"],
+  },
+  {
+    key: "workers_kv_storage",
+    type: "read",
+    canonicalNames: ["Workers KV Storage Read"],
+  },
+  {
+    key: "workers_r2",
+    type: "read",
+    canonicalNames: ["Workers R2 Storage Read", "Workers R2 Read"],
+  },
+  {
+    key: "billing",
+    type: "read",
+    canonicalNames: ["Billing Read"],
+  },
+  {
+    key: "api_tokens",
+    type: "read",
+    canonicalNames: ["API Tokens Read", "Account API Tokens Read"],
+  },
+];
+
+const EXTRA_ALLOWED_READONLY_NAMES: readonly string[] = [
+  "Account Settings Read",
+];
+
+const ALLOWED_READONLY_GROUP_NAMES: ReadonlySet<string> = new Set([
+  ...READONLY_PERMISSION_SPECS.flatMap((spec) => spec.canonicalNames),
+  ...EXTRA_ALLOWED_READONLY_NAMES,
+].map((name) => name.toLowerCase()));
 
 export function buildCloudflareReadOnlyTokenDeepLink(): string {
+  const groups = READONLY_PERMISSION_SPECS.map(({ key, type }) => ({
+    key,
+    type,
+  }));
   const params = new URLSearchParams({
-    permissionGroupKeys: JSON.stringify(READONLY_PERMISSION_GROUPS),
+    permissionGroupKeys: JSON.stringify(groups),
     name: "CloudWarden Read-Only Telemetry",
   });
   return `https://dash.cloudflare.com/profile/api-tokens?${params.toString()}`;
@@ -36,6 +83,8 @@ export type CloudflareTokenVerificationResult =
         | "account_inaccessible";
       readonly message: string;
     };
+
+type TokenScopeKind = "user" | "account";
 
 const VerifyTokenSchema = z.object({
   success: z.boolean(),
@@ -66,10 +115,6 @@ const TokenDetailSchema = z.object({
     .optional(),
 });
 
-const READ_SCOPE_PATTERN = /\bread\b/i;
-const WRITE_SCOPE_PATTERN =
-  /\b(write|edit|admin|administrator|delete|purge|create|update|manage|deploy)\b/i;
-
 function cfHeaders(token: string): HeadersInit {
   return {
     authorization: `Bearer ${token}`,
@@ -85,8 +130,8 @@ async function safeReadJson(res: Response): Promise<unknown> {
   }
 }
 
-function isReadOnlyGroupName(name: string): boolean {
-  return READ_SCOPE_PATTERN.test(name) && !WRITE_SCOPE_PATTERN.test(name);
+function isAllowedReadOnlyGroupName(name: string): boolean {
+  return ALLOWED_READONLY_GROUP_NAMES.has(name.trim().toLowerCase());
 }
 
 function inspectPolicies(
@@ -103,7 +148,7 @@ function inspectPolicies(
       return { ok: false, offendingName: `effect:${policy.effect}` };
     }
     for (const group of policy.permission_groups) {
-      if (!isReadOnlyGroupName(group.name)) {
+      if (!isAllowedReadOnlyGroupName(group.name)) {
         return { ok: false, offendingName: group.name };
       }
       names.push(group.name);
@@ -115,19 +160,25 @@ function inspectPolicies(
   return { ok: true, permissionNames: names };
 }
 
-async function fetchTokenStatus(
+type TokenEndpointCheck =
+  | { readonly ok: true; readonly tokenId: string; readonly scope: TokenScopeKind }
+  | {
+      readonly ok: false;
+      readonly retryable: boolean;
+      readonly result: CloudflareTokenVerificationResult;
+    };
+
+async function verifyTokenAtEndpoint(
+  url: string,
   token: string,
+  scope: TokenScopeKind,
   fetchFn: typeof fetch,
-): Promise<
-  | { readonly ok: true; readonly tokenId: string }
-  | { readonly ok: false; readonly result: CloudflareTokenVerificationResult }
-> {
-  const res = await fetchFn(`${CF_API_BASE}/user/tokens/verify`, {
-    headers: cfHeaders(token),
-  });
+): Promise<TokenEndpointCheck> {
+  const res = await fetchFn(url, { headers: cfHeaders(token) });
   if (!res.ok) {
     return {
       ok: false,
+      retryable: true,
       result: {
         ok: false,
         code: "invalid_token",
@@ -139,6 +190,7 @@ async function fetchTokenStatus(
   if (!parsed.success || !parsed.data.success || !parsed.data.result) {
     return {
       ok: false,
+      retryable: true,
       result: {
         ok: false,
         code: "invalid_token",
@@ -149,6 +201,7 @@ async function fetchTokenStatus(
   if (parsed.data.result.status !== "active") {
     return {
       ok: false,
+      retryable: false,
       result: {
         ok: false,
         code: "inactive_token",
@@ -156,7 +209,28 @@ async function fetchTokenStatus(
       },
     };
   }
-  return { ok: true, tokenId: parsed.data.result.id };
+  return { ok: true, tokenId: parsed.data.result.id, scope };
+}
+
+async function fetchTokenStatus(
+  token: string,
+  accountId: string,
+  fetchFn: typeof fetch,
+): Promise<
+  | { readonly ok: true; readonly tokenId: string; readonly scope: TokenScopeKind }
+  | { readonly ok: false; readonly result: CloudflareTokenVerificationResult }
+> {
+  const userCheck = await verifyTokenAtEndpoint(
+    `${CF_API_BASE}/user/tokens/verify`,
+    token,
+    "user",
+    fetchFn,
+  );
+  if (userCheck.ok || !userCheck.retryable) {
+    return userCheck;
+  }
+  const accountUrl = `${CF_API_BASE}/accounts/${encodeURIComponent(accountId)}/tokens/verify`;
+  return verifyTokenAtEndpoint(accountUrl, token, "account", fetchFn);
 }
 
 function extractPolicies(json: unknown) {
@@ -178,18 +252,31 @@ function unverifiableScope(message: string): {
   };
 }
 
+function buildTokenDetailUrl(
+  tokenId: string,
+  accountId: string,
+  scope: TokenScopeKind,
+): string {
+  const encodedId = encodeURIComponent(tokenId);
+  if (scope === "account") {
+    return `${CF_API_BASE}/accounts/${encodeURIComponent(accountId)}/tokens/${encodedId}`;
+  }
+  return `${CF_API_BASE}/user/tokens/${encodedId}`;
+}
+
 async function fetchAndValidatePolicies(
   token: string,
   tokenId: string,
+  accountId: string,
+  scope: TokenScopeKind,
   fetchFn: typeof fetch,
 ): Promise<
   | { readonly ok: true; readonly permissionNames: readonly string[] }
   | { readonly ok: false; readonly result: CloudflareTokenVerificationResult }
 > {
-  const res = await fetchFn(
-    `${CF_API_BASE}/user/tokens/${encodeURIComponent(tokenId)}`,
-    { headers: cfHeaders(token) },
-  );
+  const res = await fetchFn(buildTokenDetailUrl(tokenId, accountId, scope), {
+    headers: cfHeaders(token),
+  });
   if (!res.ok) {
     return unverifiableScope(
       "Cannot inspect token permissions; create the token from the read-only template.",
@@ -208,7 +295,7 @@ async function fetchAndValidatePolicies(
       result: {
         ok: false,
         code: "write_scope_rejected",
-        message: `Rejected write-capable permission: ${checked.offendingName}. CloudWarden only accepts read-only Cloudflare tokens.`,
+        message: `Rejected non-allowlisted permission: ${checked.offendingName}. CloudWarden only accepts read-only Cloudflare tokens.`,
       },
     };
   }
@@ -216,15 +303,15 @@ async function fetchAndValidatePolicies(
 }
 
 /**
- * Verifies a Cloudflare API Token is active, strictly read-only, and can read the target account.
- * Fails closed when policies cannot be verified or contain any write/edit scope (ADR 0005).
+ * Verifies a Cloudflare API Token (user-owned or account-owned) is active,
+ * strictly within the read-only allowlist, and can read the target account (ADR 0005).
  */
 export async function verifyReadOnlyCloudflareToken(
   token: string,
   accountId: string,
   fetchFn: typeof fetch = fetch,
 ): Promise<CloudflareTokenVerificationResult> {
-  const status = await fetchTokenStatus(token, fetchFn);
+  const status = await fetchTokenStatus(token, accountId, fetchFn);
   if (!status.ok) {
     return status.result;
   }
@@ -232,6 +319,8 @@ export async function verifyReadOnlyCloudflareToken(
   const policyCheck = await fetchAndValidatePolicies(
     token,
     status.tokenId,
+    accountId,
+    status.scope,
     fetchFn,
   );
   if (!policyCheck.ok) {

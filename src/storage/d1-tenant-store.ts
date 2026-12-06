@@ -160,6 +160,19 @@ export class D1TenantStore implements TenantStore {
       .run();
   }
 
+  async incrementSessionVersion(tenantId: string): Promise<number> {
+    const row = await this.#db
+      .prepare(
+        `UPDATE tenants
+         SET session_version = session_version + 1, updated_at = ?
+         WHERE tenant_id = ?
+         RETURNING session_version`,
+      )
+      .bind(this.#nowIso(), tenantId)
+      .first<{ readonly session_version: number }>();
+    return row?.session_version ?? 0;
+  }
+
   async saveConnection(
     tenantId: string,
     input: SaveConnectionInput,
@@ -258,6 +271,23 @@ export class D1TenantStore implements TenantStore {
       this.#masterKeyB64,
       aad,
     );
+  }
+
+  async hasConnection(
+    tenantId: string,
+    provider: ConnectionProvider,
+    externalId: string,
+  ): Promise<boolean> {
+    const row = await this.#db
+      .prepare(
+        `SELECT 1 AS ok
+         FROM tenant_connections
+         WHERE tenant_id = ? AND provider = ? AND external_id = ?
+         LIMIT 1`,
+      )
+      .bind(tenantId, provider, externalId)
+      .first<{ readonly ok: number }>();
+    return row !== null;
   }
 
   async deleteConnection(
@@ -389,6 +419,26 @@ export class D1TenantStore implements TenantStore {
     return (result.meta.changes ?? 0) > 0;
   }
 
+  async isChannelApproverByExternalId(
+    provider: ConnectionProvider,
+    externalId: string,
+    channelKind: ChannelKind,
+    channelUserId: string,
+  ): Promise<boolean> {
+    const row = await this.#db
+      .prepare(
+        `SELECT 1 AS ok
+         FROM tenant_connections tc
+         INNER JOIN tenant_approvers ta ON ta.tenant_id = tc.tenant_id
+         WHERE tc.provider = ? AND tc.external_id = ?
+           AND ta.channel_kind = ? AND ta.channel_user_id = ?
+         LIMIT 1`,
+      )
+      .bind(provider, externalId, channelKind, channelUserId)
+      .first<{ readonly ok: number }>();
+    return row !== null;
+  }
+
   async createOAuthState(input: {
     readonly provider: OAuthStateProvider;
     readonly tenant_id?: string | null;
@@ -441,6 +491,15 @@ export class D1TenantStore implements TenantStore {
       .bind(stateNonce, expectedProvider, nowSeconds)
       .first<OAuthStateRecord>();
     return row ?? null;
+  }
+
+  async purgeExpiredOAuthStates(nowSeconds?: number): Promise<number> {
+    const cutoff = nowSeconds ?? this.#nowSeconds();
+    const result = await this.#db
+      .prepare("DELETE FROM oauth_states WHERE expires_at <= ?")
+      .bind(cutoff)
+      .run();
+    return result.meta.changes ?? 0;
   }
 
   async getAiDailySpend(tenantId: string, spendDate: string): Promise<number> {

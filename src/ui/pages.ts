@@ -219,7 +219,7 @@ function renderOnboardingCards(model: AppPageModel): string {
     </div>
     <div class="card">
       <h3>3. Cloudflare Telemetry (Read-Only)</h3>
-      <p class="muted">Create a least-privilege token via our pre-filled template. Write-scoped tokens are rejected fail-closed.</p>
+      <p class="muted">Create a least-privilege User or Account-owned token with read-only permissions (including API Tokens Read). Any non-allowlisted scope is rejected fail-closed.</p>
       <p><a class="btn btn-secondary" href="${escapeHtml(cfLink)}" target="_blank" rel="noopener noreferrer">Open Read-Only Token Template</a></p>
       <form method="post" action="/onboarding/cloudflare/token">
         <input type="hidden" name="_csrf" value="${escapeHtml(model.csrfToken)}" />

@@ -56,6 +56,7 @@ describe("Signed session cookies and CSRF tokens", () => {
         tenant_id: "ten_abc",
         github_user_id: "42",
         github_login: "brandon-wsc",
+        sv: 1,
         exp: 2000,
       },
       SESSION_SECRET,
@@ -66,6 +67,7 @@ describe("Signed session cookies and CSRF tokens", () => {
       tenant_id: "ten_abc",
       github_user_id: "42",
       github_login: "brandon-wsc",
+      sv: 1,
       exp: 2000,
     });
 
@@ -81,11 +83,23 @@ describe("Signed session cookies and CSRF tokens", () => {
 
   it("derives and verifies session-bound CSRF tokens", async () => {
     const tokenA = await createSessionToken(
-      { tenant_id: "ten_a", github_user_id: "1", github_login: "a", exp: 9999 },
+      {
+        tenant_id: "ten_a",
+        github_user_id: "1",
+        github_login: "a",
+        sv: 1,
+        exp: 9999,
+      },
       SESSION_SECRET,
     );
     const tokenB = await createSessionToken(
-      { tenant_id: "ten_b", github_user_id: "2", github_login: "b", exp: 9999 },
+      {
+        tenant_id: "ten_b",
+        github_user_id: "2",
+        github_login: "b",
+        sv: 1,
+        exp: 9999,
+      },
       SESSION_SECRET,
     );
 

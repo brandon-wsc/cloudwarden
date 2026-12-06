@@ -1,15 +1,24 @@
 import { z } from "zod";
 import type { Env } from "../env.js";
 import type { TenantStore } from "../ports/tenant-store.js";
+import { resolveBaseUrl } from "../security/base-url.js";
+import { generateRandomToken } from "../security/crypto.js";
 import {
+  buildClearOAuthStateCookieHeader,
   buildClearSessionCookieHeader,
+  buildOAuthStateSetCookieHeader,
   buildSessionSetCookieHeader,
   createSessionToken,
+  createSignedOAuthState,
   deriveCsrfToken,
+  OAUTH_STATE_COOKIE_NAME,
+  OAUTH_STATE_TTL_SECONDS,
+  readCookieValue,
   readSessionCookie,
   SESSION_TTL_SECONDS,
   verifyCsrfToken,
   verifySessionToken,
+  verifySignedOAuthState,
   type SessionPayload,
 } from "../security/session.js";
 import { D1TenantStore } from "../storage/d1-tenant-store.js";
@@ -63,15 +72,15 @@ const SLACK_BOT_SCOPES = [
   "im:history",
 ].join(",");
 
-function resolveBaseUrl(request: Request, env: Env): string {
-  if (env.APP_BASE_URL) {
-    return env.APP_BASE_URL.replace(/\/+$/, "");
-  }
-  return new URL(request.url).origin;
+function baseUrlNotConfiguredResponse(): Response {
+  return Response.json(
+    { error: "app_base_url_not_configured" },
+    { status: 503 },
+  );
 }
 
-function isHttpsRequest(request: Request, env: Env): boolean {
-  return resolveBaseUrl(request, env).startsWith("https://");
+function isHttpsUrl(url: string): boolean {
+  return url.startsWith("https://");
 }
 
 function sanitizeRedirectPath(candidate: string | null | undefined): string {
@@ -143,6 +152,26 @@ function unauthenticatedResponse(request: Request): Response {
     : Response.json({ error: "unauthorized" }, { status: 401 });
 }
 
+async function loadActiveSession(
+  request: Request,
+  store: TenantStore,
+  secret: string,
+  nowSeconds: number,
+): Promise<{ readonly session: SessionPayload; readonly sessionToken: string } | null> {
+  const sessionToken = readSessionCookie(request);
+  if (!sessionToken) {
+    return null;
+  }
+  const session = await verifySessionToken(sessionToken, secret, nowSeconds);
+  if (!session) {
+    return null;
+  }
+  const tenant = await store.getTenant(session.tenant_id);
+  return tenant && tenant.session_version === session.sv
+    ? { session, sessionToken }
+    : null;
+}
+
 async function requireAuth(
   request: Request,
   env: Env,
@@ -162,19 +191,16 @@ async function requireAuth(
       ),
     };
   }
-  const sessionToken = readSessionCookie(request);
-  if (!sessionToken) {
-    return { ok: false, response: unauthenticatedResponse(request) };
-  }
-  const session = await verifySessionToken(
-    sessionToken,
+  const active = await loadActiveSession(
+    request,
+    store,
     secret,
     getNowSeconds(deps),
   );
-  if (!session) {
+  if (!active) {
     return { ok: false, response: unauthenticatedResponse(request) };
   }
-  return { ok: true, auth: { session, sessionToken, secret, store } };
+  return { ok: true, auth: { ...active, secret, store } };
 }
 
 async function safeReadFormData(request: Request): Promise<FormData | null> {
@@ -228,25 +254,46 @@ async function handleGithubStart(
   env: Env,
   deps: OnboardingDeps,
 ): Promise<Response> {
-  const store = resolveStore(env, deps);
-  if (!store || !env.GITHUB_OAUTH_CLIENT_ID || !env.SESSION_SIGNING_SECRET) {
+  if (
+    !env.GITHUB_OAUTH_CLIENT_ID ||
+    !env.SESSION_SIGNING_SECRET ||
+    env.SESSION_SIGNING_SECRET.length < 32
+  ) {
     return Response.json(
       { error: "github_oauth_not_configured" },
       { status: 503 },
     );
   }
-  const state = await store.createOAuthState({
-    provider: "github_login",
-    redirect_to: "/app",
-  });
-  const redirectUri = `${resolveBaseUrl(request, env)}/auth/github/callback`;
+  const baseUrl = resolveBaseUrl(request, env);
+  if (!baseUrl) {
+    return baseUrlNotConfiguredResponse();
+  }
+  const nonce = generateRandomToken(24);
+  const signedState = await createSignedOAuthState(
+    {
+      nonce,
+      provider: "github_login",
+      redirect_to: "/app",
+      exp: getNowSeconds(deps) + OAUTH_STATE_TTL_SECONDS,
+    },
+    env.SESSION_SIGNING_SECRET,
+  );
   const params = new URLSearchParams({
     client_id: env.GITHUB_OAUTH_CLIENT_ID,
-    redirect_uri: redirectUri,
+    redirect_uri: `${baseUrl}/auth/github/callback`,
     scope: "read:user",
-    state: state.state_nonce,
+    state: nonce,
   });
-  return redirect(`https://github.com/login/oauth/authorize?${params.toString()}`);
+  return redirect(
+    `https://github.com/login/oauth/authorize?${params.toString()}`,
+    {
+      "set-cookie": buildOAuthStateSetCookieHeader(
+        signedState,
+        OAUTH_STATE_TTL_SECONDS,
+        isHttpsUrl(baseUrl),
+      ),
+    },
+  );
 }
 
 function resolveGithubOAuthConfig(env: Env, deps: OnboardingDeps) {
@@ -287,6 +334,26 @@ function readQuery(url: URL, key: string): string {
   return url.searchParams.get(key) ?? "";
 }
 
+async function verifyGithubLoginState(
+  request: Request,
+  url: URL,
+  sessionSecret: string,
+  nowSeconds: number,
+) {
+  const cookieToken = readCookieValue(request, OAUTH_STATE_COOKIE_NAME);
+  const queryState = readQuery(url, "state");
+  if (!cookieToken || !queryState) {
+    return null;
+  }
+  const payload = await verifySignedOAuthState(
+    cookieToken,
+    "github_login",
+    sessionSecret,
+    nowSeconds,
+  );
+  return payload && payload.nonce === queryState ? payload : null;
+}
+
 async function handleGithubCallback(
   request: Request,
   env: Env,
@@ -299,13 +366,20 @@ async function handleGithubCallback(
       { status: 503 },
     );
   }
+  const baseUrl = resolveBaseUrl(request, env);
+  if (!baseUrl) {
+    return baseUrlNotConfiguredResponse();
+  }
   const url = new URL(request.url);
   const code = readQuery(url, "code");
-  const consumed = await cfg.store.consumeOAuthState(
-    readQuery(url, "state"),
-    "github_login",
+  const nowSeconds = getNowSeconds(deps);
+  const statePayload = await verifyGithubLoginState(
+    request,
+    url,
+    cfg.sessionSecret,
+    nowSeconds,
   );
-  if (!code || !consumed) {
+  if (!code || !statePayload) {
     return Response.json({ error: "invalid_oauth_state" }, { status: 400 });
   }
 
@@ -313,7 +387,7 @@ async function handleGithubCallback(
     clientId: cfg.clientId,
     clientSecret: cfg.clientSecret,
     code,
-    redirectUri: `${resolveBaseUrl(request, env)}/auth/github/callback`,
+    redirectUri: `${baseUrl}/auth/github/callback`,
   });
   if (!user) {
     return Response.json({ error: "oauth_exchange_failed" }, { status: 400 });
@@ -330,18 +404,19 @@ async function handleGithubCallback(
       tenant_id: tenant.tenant_id,
       github_user_id: user.id,
       github_login: user.login,
-      exp: getNowSeconds(deps) + SESSION_TTL_SECONDS,
+      sv: tenant.session_version,
+      exp: nowSeconds + SESSION_TTL_SECONDS,
     },
     cfg.sessionSecret,
   );
-  const cookie = buildSessionSetCookieHeader(
-    sessionToken,
-    SESSION_TTL_SECONDS,
-    isHttpsRequest(request, env),
+  const secure = isHttpsUrl(baseUrl);
+  const headers = new Headers();
+  headers.append(
+    "set-cookie",
+    buildSessionSetCookieHeader(sessionToken, SESSION_TTL_SECONDS, secure),
   );
-  return redirect(sanitizeRedirectPath(consumed.redirect_to), {
-    "set-cookie": cookie,
-  });
+  headers.append("set-cookie", buildClearOAuthStateCookieHeader(secure));
+  return redirect(sanitizeRedirectPath(statePayload.redirect_to), headers);
 }
 
 async function handleLogout(
@@ -353,8 +428,10 @@ async function handleLogout(
   if (!check.ok) {
     return check.response;
   }
+  await check.auth.store.incrementSessionVersion(check.auth.session.tenant_id);
+  const baseUrl = resolveBaseUrl(request, env) ?? request.url;
   return redirect("/login", {
-    "set-cookie": buildClearSessionCookieHeader(isHttpsRequest(request, env)),
+    "set-cookie": buildClearSessionCookieHeader(isHttpsUrl(baseUrl)),
   });
 }
 
@@ -455,6 +532,10 @@ async function handleGithubAppCallback(
       { status: 503 },
     );
   }
+  const baseUrl = resolveBaseUrl(request, env);
+  if (!baseUrl) {
+    return baseUrlNotConfiguredResponse();
+  }
   const params = await parseGithubAppCallback(
     authResult.auth,
     new URL(request.url),
@@ -468,7 +549,7 @@ async function handleGithubAppCallback(
       clientId: cfg.clientId,
       clientSecret: cfg.clientSecret,
       code: params.code,
-      redirectUri: `${resolveBaseUrl(request, env)}/onboarding/github-app/callback`,
+      redirectUri: `${baseUrl}/onboarding/github-app/callback`,
       installationId: params.installationId,
     },
   );
@@ -500,11 +581,15 @@ async function handleSlackStart(
   if (!env.SLACK_CLIENT_ID) {
     return redirectWithNotice("error", "Slack OAuth is not configured.");
   }
+  const baseUrl = resolveBaseUrl(request, env);
+  if (!baseUrl) {
+    return baseUrlNotConfiguredResponse();
+  }
   const state = await authResult.auth.store.createOAuthState({
     provider: "slack",
     tenant_id: authResult.auth.session.tenant_id,
   });
-  const redirectUri = `${resolveBaseUrl(request, env)}/onboarding/slack/callback`;
+  const redirectUri = `${baseUrl}/onboarding/slack/callback`;
   const params = new URLSearchParams({
     client_id: env.SLACK_CLIENT_ID,
     scope: SLACK_BOT_SCOPES,
@@ -540,6 +625,33 @@ async function safeExchangeSlackCode(
   }
 }
 
+async function parseSlackCallbackCode(
+  auth: AuthContext,
+  url: URL,
+): Promise<string | null> {
+  const code = readQuery(url, "code");
+  const stateOk = await consumeTenantOAuthState(auth, url, "slack");
+  return code && stateOk ? code : null;
+}
+
+function resolveSlackCallbackConfig(request: Request, env: Env) {
+  const creds = resolveSlackCreds(env);
+  if (!creds) {
+    return {
+      ok: false as const,
+      response: Response.json(
+        { error: "slack_oauth_not_configured" },
+        { status: 503 },
+      ),
+    };
+  }
+  const baseUrl = resolveBaseUrl(request, env);
+  if (!baseUrl) {
+    return { ok: false as const, response: baseUrlNotConfiguredResponse() };
+  }
+  return { ok: true as const, creds, baseUrl };
+}
+
 async function handleSlackCallback(
   request: Request,
   env: Env,
@@ -549,23 +661,21 @@ async function handleSlackCallback(
   if (!authResult.ok) {
     return authResult.response;
   }
-  const creds = resolveSlackCreds(env);
-  if (!creds) {
-    return Response.json(
-      { error: "slack_oauth_not_configured" },
-      { status: 503 },
-    );
+  const cfg = resolveSlackCallbackConfig(request, env);
+  if (!cfg.ok) {
+    return cfg.response;
   }
-  const url = new URL(request.url);
-  const code = readQuery(url, "code");
-  const stateOk = await consumeTenantOAuthState(authResult.auth, url, "slack");
-  if (!code || !stateOk) {
+  const code = await parseSlackCallbackCode(
+    authResult.auth,
+    new URL(request.url),
+  );
+  if (!code) {
     return Response.json({ error: "invalid_oauth_state" }, { status: 400 });
   }
   const slack = await safeExchangeSlackCode(resolveOAuthClient(deps), {
-    ...creds,
+    ...cfg.creds,
     code,
-    redirectUri: `${resolveBaseUrl(request, env)}/onboarding/slack/callback`,
+    redirectUri: `${cfg.baseUrl}/onboarding/slack/callback`,
   });
   if (!slack) {
     return Response.json({ error: "oauth_exchange_failed" }, { status: 400 });
@@ -681,6 +791,17 @@ async function handleAddTarget(
   });
   if (!parsed.success) {
     return Response.json({ error: "invalid_target_input" }, { status: 400 });
+  }
+  const hasCfConnection = await check.auth.store.hasConnection(
+    check.auth.session.tenant_id,
+    "cloudflare",
+    parsed.data.cloudflare_account_id,
+  );
+  if (!hasCfConnection) {
+    return Response.json(
+      { error: "cloudflare_connection_required" },
+      { status: 400 },
+    );
   }
   await check.auth.store.upsertTarget(check.auth.session.tenant_id, parsed.data);
   return redirectWithNotice("notice", `Saved target ${parsed.data.target_id}.`);
@@ -806,8 +927,9 @@ async function handleAppDashboard(
   const { auth } = authResult;
   const tenant = await auth.store.getTenant(auth.session.tenant_id);
   if (!tenant) {
+    const baseUrl = resolveBaseUrl(request, env) ?? request.url;
     return redirect("/login", {
-      "set-cookie": buildClearSessionCookieHeader(isHttpsRequest(request, env)),
+      "set-cookie": buildClearSessionCookieHeader(isHttpsUrl(baseUrl)),
     });
   }
   const [connections, targets, approvers, csrfToken] = await Promise.all([

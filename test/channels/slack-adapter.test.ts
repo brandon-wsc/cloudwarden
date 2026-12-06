@@ -170,6 +170,47 @@ describe("SlackAdapter security and ACK boundary (ADR 0002)", () => {
       decision: "approve",
     });
   });
+
+  it("uses injected async isApproverAllowed resolver with teamId in multi-tenant mode", async () => {
+    const adapter = new SlackAdapter({
+      signingSecret: SIGNING_SECRET,
+      botToken: "xoxb-test",
+      defaultChannelId: "C001",
+      isApproverAllowed: async ({ actorId, teamId }) =>
+        teamId === "T_ACME" && actorId === "U_TENANT_APPROVER",
+    });
+
+    const makeInteraction = (userId: string, teamId: string, triggerId: string) =>
+      new URLSearchParams({
+        payload: JSON.stringify({
+          type: "block_actions",
+          trigger_id: triggerId,
+          team: { id: teamId },
+          user: { id: userId },
+          channel: { id: "C001" },
+          message: { ts: "1765000000.000200" },
+          actions: [{ action_id: "cloudwarden_approve", value: "prop_99" }],
+        }),
+      }).toString();
+
+    const wrongTeam = await adapter.verifyAndParseWebhook(
+      await signedRequest(makeInteraction("U_TENANT_APPROVER", "T_OTHER", "t1"), {
+        contentType: "application/x-www-form-urlencoded",
+      }),
+      FIXED_NOW_MS,
+    );
+    expect(wrongTeam.ackResponse.status).toBe(403);
+    expect(wrongTeam.event).toBeUndefined();
+
+    const ok = await adapter.verifyAndParseWebhook(
+      await signedRequest(makeInteraction("U_TENANT_APPROVER", "T_ACME", "t2"), {
+        contentType: "application/x-www-form-urlencoded",
+      }),
+      FIXED_NOW_MS,
+    );
+    expect(ok.ackResponse.status).toBe(200);
+    expect(ok.event?.kind).toBe("proposal_decision");
+  });
 });
 
 describe("ChannelRegistry (non-Slack extensibility)", () => {

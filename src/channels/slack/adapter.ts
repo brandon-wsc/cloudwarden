@@ -17,17 +17,22 @@ import {
 const MAX_REPLAY_WINDOW_SECONDS = 300;
 const SLACK_SIGNATURE_VERSION = "v0";
 
+export interface SlackApproverCheckInput {
+  readonly actorId: string;
+  readonly teamId?: string;
+  readonly proposalId: string;
+}
+
+export type SlackApproverResolver = (
+  input: SlackApproverCheckInput,
+) => Promise<boolean>;
+
 export interface SlackAdapterConfig {
   readonly signingSecret: string;
   readonly botToken: string;
   readonly defaultChannelId: string;
-  readonly allowedApproverIds: ReadonlySet<string>;
-  /**
-   * When true (multi-tenant D1 mode), defers approver allowlist checks to the
-   * tenant-scoped RemediationWorkflow so per-Tenant D1 approvers are not blocked
-   * by the global single-tenant ALLOWED_APPROVER_IDS env var.
-   */
-  readonly deferApproverCheck?: boolean;
+  readonly allowedApproverIds?: ReadonlySet<string>;
+  readonly isApproverAllowed?: SlackApproverResolver;
   readonly dedupStore?: EventDedupStore;
   readonly fetchFn?: typeof fetch;
 }
@@ -124,6 +129,7 @@ function parseDecisionAction(actionId: string): ProposalDecision | null {
 
 const slackInteractionSchema = z.object({
   trigger_id: z.string().min(1).optional(),
+  team: z.object({ id: z.string().min(1) }).optional(),
   user: z.object({ id: z.string().min(1) }),
   channel: z.object({ id: z.string().min(1) }),
   message: z.object({
@@ -153,35 +159,43 @@ const slackMessageSchema = z.object({
   }),
 });
 
-function extractInteractionEvent(
-  payload: Record<string, unknown>,
+interface ExtractedInbound {
+  readonly event: ChannelInboundEvent;
+  readonly teamId?: string;
+}
+
+function toInteractionInbound(
+  data: z.infer<typeof slackInteractionSchema>,
   nowIso: string,
-): ChannelInboundEvent | null {
-  const parsed = slackInteractionSchema.safeParse(payload);
-  if (!parsed.success) {
-    return null;
-  }
-  const { actions, user, channel, message, trigger_id: triggerId } = parsed.data;
-  const action = actions[0]!;
+): ExtractedInbound | null {
+  const action = data.actions[0]!;
   const decision = parseDecisionAction(action.action_id);
-  const threadId = message.thread_ts ?? message.ts;
+  const threadId = data.message.thread_ts ?? data.message.ts;
   if (!decision || !threadId) {
     return null;
   }
-
-  return {
+  const event: ChannelInboundEvent = {
     kind: "proposal_decision",
-    event_id: triggerId ?? `${action.value}:${user.id}`,
-    actor_id: user.id,
+    event_id: data.trigger_id ?? `${action.value}:${data.user.id}`,
+    actor_id: data.user.id,
     proposal_id: action.value,
     decision,
     thread: {
       channel_kind: "slack",
-      channel_id: channel.id,
+      channel_id: data.channel.id,
       thread_id: threadId,
     },
     received_at: nowIso,
   };
+  return data.team ? { event, teamId: data.team.id } : { event };
+}
+
+function extractInteractionEvent(
+  payload: Record<string, unknown>,
+  nowIso: string,
+): ExtractedInbound | null {
+  const parsed = slackInteractionSchema.safeParse(payload);
+  return parsed.success ? toInteractionInbound(parsed.data, nowIso) : null;
 }
 
 function isHumanThreadMessage(
@@ -278,11 +292,11 @@ export class SlackAdapter implements ChannelAdapter {
     return this.#routeVerifiedPayload(request, rawBody, nowMs);
   }
 
-  #routeVerifiedPayload(
+  async #routeVerifiedPayload(
     request: Request,
     rawBody: string,
     nowMs: number,
-  ): ChannelWebhookResult {
+  ): Promise<ChannelWebhookResult> {
     const contentType = request.headers.get("content-type") ?? "";
     const payload = parseRawPayload(contentType, rawBody);
     if (!payload) {
@@ -300,32 +314,47 @@ export class SlackAdapter implements ChannelAdapter {
     return this.#finalizeInboundEvent(payload, new Date(nowMs).toISOString());
   }
 
-  #isDecisionUnauthorized(event: ChannelInboundEvent): boolean {
-    if (event.kind !== "proposal_decision" || this.#config.deferApproverCheck) {
+  async #isDecisionUnauthorized(
+    event: ChannelInboundEvent,
+    teamId?: string,
+  ): Promise<boolean> {
+    if (event.kind !== "proposal_decision") {
       return false;
     }
-    return !this.#config.allowedApproverIds.has(event.actor_id);
+    if (this.#config.isApproverAllowed) {
+      const allowed = await this.#config.isApproverAllowed({
+        actorId: event.actor_id,
+        ...(teamId ? { teamId } : {}),
+        proposalId: event.proposal_id,
+      });
+      return !allowed;
+    }
+    return !(this.#config.allowedApproverIds?.has(event.actor_id) ?? false);
   }
 
-  #finalizeInboundEvent(
+  async #finalizeInboundEvent(
     payload: Record<string, unknown>,
     nowIso: string,
-  ): ChannelWebhookResult {
-    const event =
+  ): Promise<ChannelWebhookResult> {
+    const extracted: ExtractedInbound | null =
       payload["type"] === "block_actions"
         ? extractInteractionEvent(payload, nowIso)
-        : extractMessageEvent(payload, nowIso);
+        : (() => {
+            const event = extractMessageEvent(payload, nowIso);
+            return event ? { event } : null;
+          })();
 
-    if (!event) {
+    if (!extracted) {
       return { ackResponse: jsonResponse({ ok: true }) };
     }
 
+    const { event, teamId } = extracted;
     if (this.#dedup.hasSeen(event.event_id)) {
       return { ackResponse: jsonResponse({ ok: true, deduplicated: true }) };
     }
     this.#dedup.markSeen(event.event_id);
 
-    if (this.#isDecisionUnauthorized(event)) {
+    if (await this.#isDecisionUnauthorized(event, teamId)) {
       return {
         ackResponse: jsonResponse({ error: "approver_not_allowed" }, 403),
       };

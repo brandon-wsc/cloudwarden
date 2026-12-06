@@ -32,6 +32,7 @@ export interface McpOAuthCodeStore {
     codeHash: string,
     nowSeconds: number,
   ): Promise<McpOAuthCodeRecord | null>;
+  purgeExpiredCodes?(nowSeconds?: number): Promise<number>;
 }
 
 export class D1McpOAuthCodeStore implements McpOAuthCodeStore {
@@ -77,6 +78,16 @@ export class D1McpOAuthCodeStore implements McpOAuthCodeStore {
       .first<McpOAuthCodeRecord>();
     return row ?? null;
   }
+
+  async purgeExpiredCodes(
+    nowSeconds = Math.floor(Date.now() / 1000),
+  ): Promise<number> {
+    const result = await this.#db
+      .prepare("DELETE FROM mcp_oauth_codes WHERE expires_at <= ?")
+      .bind(nowSeconds)
+      .run();
+    return result.meta.changes ?? 0;
+  }
 }
 
 export class MemoryMcpOAuthCodeStore implements McpOAuthCodeStore {
@@ -96,6 +107,19 @@ export class MemoryMcpOAuthCodeStore implements McpOAuthCodeStore {
       return null;
     }
     return record;
+  }
+
+  async purgeExpiredCodes(
+    nowSeconds = Math.floor(Date.now() / 1000),
+  ): Promise<number> {
+    let purged = 0;
+    for (const [hash, rec] of this.#codes.entries()) {
+      if (rec.expires_at <= nowSeconds) {
+        this.#codes.delete(hash);
+        purged += 1;
+      }
+    }
+    return purged;
   }
 }
 
@@ -260,6 +284,10 @@ export interface McpOAuthRouteConfig {
   readonly baseUrl: string;
   readonly signingSecret?: string;
   readonly codeStore: McpOAuthCodeStore | null;
+  readonly isSessionVersionValid?: (
+    tenantId: string,
+    sessionVersion: number,
+  ) => Promise<boolean>;
   readonly nowSeconds?: () => number;
 }
 
@@ -353,6 +381,7 @@ async function readAuthenticatedSession(
   request: Request,
   signingSecret: string,
   nowSeconds: number,
+  isSessionVersionValid?: McpOAuthRouteConfig["isSessionVersionValid"],
 ): Promise<{
   readonly sessionCookie: string;
   readonly session: NonNullable<Awaited<ReturnType<typeof verifySessionToken>>>;
@@ -366,7 +395,16 @@ async function readAuthenticatedSession(
     signingSecret,
     nowSeconds,
   );
-  return session ? { sessionCookie, session } : null;
+  if (!session) {
+    return null;
+  }
+  if (
+    isSessionVersionValid &&
+    !(await isSessionVersionValid(session.tenant_id, session.sv))
+  ) {
+    return null;
+  }
+  return { sessionCookie, session };
 }
 
 function requireOAuthConfig(
@@ -401,6 +439,7 @@ async function handleAuthorizeGet(
     request,
     ready.signingSecret,
     getNowSeconds(config),
+    config.isSessionVersionValid,
   );
   if (!auth) {
     const next = encodeURIComponent(`${url.pathname}${url.search}`);
@@ -512,6 +551,7 @@ async function handleAuthorizePost(
     request,
     ready.signingSecret,
     getNowSeconds(config),
+    config.isSessionVersionValid,
   );
   if (!auth) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
