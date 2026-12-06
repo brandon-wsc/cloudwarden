@@ -106,7 +106,6 @@ const TokenDetailSchema = z.object({
           permission_groups: z.array(
             z.object({
               id: z.string(),
-              name: z.string(),
             }),
           ),
         }),
@@ -134,11 +133,70 @@ function isAllowedReadOnlyGroupName(name: string): boolean {
   return ALLOWED_READONLY_GROUP_NAMES.has(name.trim().toLowerCase());
 }
 
+const PermissionCatalogSchema = z.object({
+  success: z.boolean(),
+  result: z
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+      }),
+    )
+    .optional(),
+  result_info: z
+    .object({
+      total_count: z.number().optional(),
+    })
+    .optional(),
+});
+
+function permissionCatalogUrl(
+  scope: TokenScopeKind,
+  accountId: string,
+  page: number,
+): string {
+  const base =
+    scope === "account"
+      ? `${CF_API_BASE}/accounts/${encodeURIComponent(accountId)}/tokens/permission_groups`
+      : `${CF_API_BASE}/user/tokens/permission_groups`;
+  return `${base}?page=${page}&per_page=50`;
+}
+
+async function fetchPermissionCatalog(
+  token: string,
+  accountId: string,
+  scope: TokenScopeKind,
+  fetchFn: typeof fetch,
+): Promise<ReadonlyMap<string, string> | null> {
+  const namesById = new Map<string, string>();
+  for (let page = 1; page <= 20; page += 1) {
+    const res = await fetchFn(permissionCatalogUrl(scope, accountId, page), {
+      headers: cfHeaders(token),
+    });
+    if (!res.ok) {
+      return null;
+    }
+    const parsed = PermissionCatalogSchema.safeParse(await safeReadJson(res));
+    if (!parsed.success || !parsed.data.success || !parsed.data.result) {
+      return null;
+    }
+    for (const group of parsed.data.result) {
+      namesById.set(group.id, group.name);
+    }
+    const total = parsed.data.result_info?.total_count ?? namesById.size;
+    if (parsed.data.result.length === 0 || namesById.size >= total) {
+      return namesById;
+    }
+  }
+  return null;
+}
+
 function inspectPolicies(
   policies: readonly {
     readonly effect: string;
-    readonly permission_groups: readonly { readonly name: string }[];
+    readonly permission_groups: readonly { readonly id: string }[];
   }[],
+  catalogNamesById: ReadonlyMap<string, string>,
 ):
   | { readonly ok: true; readonly permissionNames: readonly string[] }
   | { readonly ok: false; readonly offendingName: string } {
@@ -148,10 +206,11 @@ function inspectPolicies(
       return { ok: false, offendingName: `effect:${policy.effect}` };
     }
     for (const group of policy.permission_groups) {
-      if (!isAllowedReadOnlyGroupName(group.name)) {
-        return { ok: false, offendingName: group.name };
+      const catalogName = catalogNamesById.get(group.id);
+      if (!catalogName || !isAllowedReadOnlyGroupName(catalogName)) {
+        return { ok: false, offendingName: catalogName ?? group.id };
       }
-      names.push(group.name);
+      names.push(catalogName);
     }
   }
   if (names.length === 0) {
@@ -288,7 +347,13 @@ async function fetchAndValidatePolicies(
       "Token policies could not be verified as read-only.",
     );
   }
-  const checked = inspectPolicies(policies);
+  const catalog = await fetchPermissionCatalog(token, accountId, scope, fetchFn);
+  if (!catalog) {
+    return unverifiableScope(
+      "Cannot load Cloudflare permission groups to verify read-only scope.",
+    );
+  }
+  const checked = inspectPolicies(policies, catalog);
   if (!checked.ok) {
     return {
       ok: false,

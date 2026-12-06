@@ -849,6 +849,7 @@ async function handleAddApprover(
     return Response.json({ error: "invalid_approver_input" }, { status: 400 });
   }
   await check.auth.store.addApprover(check.auth.session.tenant_id, parsed.data);
+  await check.auth.store.incrementSessionVersion(check.auth.session.tenant_id);
   return redirectWithNotice(
     "notice",
     `Added approver ${parsed.data.channel_user_id}.`,
@@ -874,6 +875,7 @@ async function handleDeleteApprover(
     channelKind,
     userId,
   );
+  await check.auth.store.incrementSessionVersion(check.auth.session.tenant_id);
   return redirectWithNotice("notice", `Removed approver ${userId}.`);
 }
 

@@ -832,6 +832,83 @@ describe("Onboarding routes & Lite Web UI", () => {
     expect(reusedRes?.headers.get("location")).toBe("/login");
   });
 
+  it("invalidates the current session when an approver is added or removed", async () => {
+    const store = new MemoryTenantStore();
+    const tenant = await store.upsertTenantByGithubOwner({
+      github_user_id: "90",
+      github_login: "approver-editor",
+    });
+    const env = makeEnv();
+    const token = await createSessionToken(
+      {
+        tenant_id: tenant.tenant_id,
+        github_user_id: "90",
+        github_login: "approver-editor",
+        sv: 1,
+        exp: 999999,
+      },
+      SESSION_SECRET,
+    );
+    const cookieHeader = `${SESSION_COOKIE_NAME}=${token}`;
+    const addForm = new FormData();
+    addForm.set("_csrf", await deriveCsrfToken(token, SESSION_SECRET));
+    addForm.set("channel_kind", "slack");
+    addForm.set("channel_user_id", "U123");
+    addForm.set("display_name", "Ada");
+    const addRes = await handleOnboardingRequest(
+      new Request("https://cloudwarden.example.com/app/approvers", {
+        method: "POST",
+        headers: { cookie: cookieHeader },
+        body: addForm,
+      }),
+      env,
+      { store, nowSeconds: () => 1000 },
+    );
+    expect(addRes?.status).toBe(302);
+    const afterAdd = await handleOnboardingRequest(
+      new Request("https://cloudwarden.example.com/app", {
+        headers: { cookie: cookieHeader },
+      }),
+      env,
+      { store, nowSeconds: () => 1000 },
+    );
+    expect(afterAdd?.headers.get("location")).toBe("/login");
+
+    const nextToken = await createSessionToken(
+      {
+        tenant_id: tenant.tenant_id,
+        github_user_id: "90",
+        github_login: "approver-editor",
+        sv: 2,
+        exp: 999999,
+      },
+      SESSION_SECRET,
+    );
+    const nextCookie = `${SESSION_COOKIE_NAME}=${nextToken}`;
+    const deleteForm = new FormData();
+    deleteForm.set("_csrf", await deriveCsrfToken(nextToken, SESSION_SECRET));
+    deleteForm.set("channel_kind", "slack");
+    deleteForm.set("channel_user_id", "U123");
+    const deleteRes = await handleOnboardingRequest(
+      new Request("https://cloudwarden.example.com/app/approvers/delete", {
+        method: "POST",
+        headers: { cookie: nextCookie },
+        body: deleteForm,
+      }),
+      env,
+      { store, nowSeconds: () => 1000 },
+    );
+    expect(deleteRes?.status).toBe(302);
+    const afterDelete = await handleOnboardingRequest(
+      new Request("https://cloudwarden.example.com/app", {
+        headers: { cookie: nextCookie },
+      }),
+      env,
+      { store, nowSeconds: () => 1000 },
+    );
+    expect(afterDelete?.headers.get("location")).toBe("/login");
+  });
+
   it("fails closed with 503 when APP_BASE_URL is missing in hosted mode and writes zero D1 rows on /auth/github/start", async () => {
     const store = new MemoryTenantStore();
     const missingBaseRes = await handleOnboardingRequest(
@@ -840,6 +917,12 @@ describe("Onboarding routes & Lite Web UI", () => {
       { store, nowSeconds: () => 1000 },
     );
     expect(missingBaseRes?.status).toBe(503);
+    const localHostRes = await handleOnboardingRequest(
+      new Request("http://127.0.0.1:8787/auth/github/start"),
+      makeEnv({ APP_BASE_URL: undefined }),
+      { store, nowSeconds: () => 1000 },
+    );
+    expect(localHostRes?.status).toBe(503);
 
     const startRes = await handleOnboardingRequest(
       new Request("https://cloudwarden.example.com/auth/github/start"),
