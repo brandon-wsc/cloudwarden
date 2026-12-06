@@ -1,6 +1,6 @@
 # 0002 — ChatOps-first via Channel Adapter plus stateless MCP surface
 
-Status: accepted
+Status: accepted (partially superseded by [ADR 0005](0005-multi-tenant-oauth-and-lite-onboarding-ui.md))
 
 CloudWarden ships without a custom web chat UI. Operator alerts, interactive incident Q&A, and Proposal approvals happen in ChatOps (Slack in v1, extensible to WhatsApp or other transports via a thin Channel Adapter interface), while a stateless `/mcp` endpoint (protected fail-closed by Cloudflare Access) exposes the exact same typed tool layer to external coding agents.
 

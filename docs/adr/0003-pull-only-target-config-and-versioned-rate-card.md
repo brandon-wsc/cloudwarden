@@ -1,6 +1,6 @@
 # 0003 — Pull-only Target Config and versioned Rate Card
 
-Status: accepted
+Status: accepted (amended for multi-tenant D1 storage by [ADR 0005](0005-multi-tenant-oauth-and-lite-onboarding-ui.md))
 
 Target-specific policies (`cloudwarden.json`, covering budgets, optional custom Analytics Engine dataset mappings, and `protected_paths`) live in each Target's own repository and are pulled by CloudWarden from the default branch (`main`) with TTL caching, strict schema validation, and fail-safe fallback to the last valid snapshot. Cost estimation uses a versioned Rate Card maintained in CloudWarden's repository rather than a live billing API.
 

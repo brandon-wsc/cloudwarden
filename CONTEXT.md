@@ -4,6 +4,10 @@ Monitors cloud workloads for cost, quota, and reliability anomalies, investigate
 
 ## Language
 
+**Tenant**:
+An isolated operator or team account registered in CloudWarden that owns its encrypted external connections, monitored Targets, approver allowlist, and AI budget cap.
+_Avoid_: User, org, workspace, account
+
 **Target**:
 A monitored cloud workload paired with its source repository and operational budgets.
 _Avoid_: Project, app, workload, service
