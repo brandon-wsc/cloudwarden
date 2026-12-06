@@ -141,6 +141,13 @@ export class D1TenantStore implements TenantStore {
       .first<Tenant>();
   }
 
+  async listTenants(): Promise<readonly Tenant[]> {
+    const { results } = await this.#db
+      .prepare("SELECT * FROM tenants ORDER BY created_at ASC")
+      .all<Tenant>();
+    return results;
+  }
+
   async updateTenantAiBudget(
     tenantId: string,
     dailyBudgetUsd: number,

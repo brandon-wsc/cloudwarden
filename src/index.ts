@@ -7,10 +7,12 @@ import {
   MemoryEventDedupStore,
   type ChannelInboundEvent,
 } from "./channels/types.js";
+import { runScheduledDetection } from "./detection/cron-runner.js";
 import { parseTargetsRegistry } from "./domain/target-config.js";
 import type { Env } from "./env.js";
 import { handleMcpRequest } from "./mcp/handler.js";
 import { handleOnboardingRequest } from "./onboarding/routes.js";
+import { PullOnlyTargetConfigLoader } from "./telemetry/config-loader.js";
 import { createDefaultToolRegistry } from "./tools/registry.js";
 
 export { IncidentSession } from "./runtime/incident-session.js";
@@ -18,6 +20,7 @@ export { RemediationWorkflow } from "./runtime/remediation-workflow.js";
 
 const DEFAULT_TOOL_REGISTRY = createDefaultToolRegistry();
 const ISOLATE_DEDUP_STORE = new MemoryEventDedupStore();
+const ISOLATE_CONFIG_LOADER = new PullOnlyTargetConfigLoader();
 
 function buildChannelRegistry(env: Env): ChannelRegistry {
   const registry = new ChannelRegistry();
@@ -108,9 +111,11 @@ export default {
 
   async scheduled(
     _controller: ScheduledController,
-    _env: Env,
-    _ctx: ExecutionContext,
+    env: Env,
+    ctx: ExecutionContext,
   ): Promise<void> {
-    // Deterministic FinOps/AIOps telemetry checks (zero LLM, ADR 0004) land in PR 2.
+    ctx.waitUntil(
+      runScheduledDetection(env, { configLoader: ISOLATE_CONFIG_LOADER }),
+    );
   },
 } satisfies ExportedHandler<Env>;
