@@ -275,6 +275,7 @@ function makeMockOAuthClient(
       login: "brandon-wsc",
       name: "Brandon",
     }),
+    listUserGithubInstallations: async () => ["9001"],
     exchangeSlackCode: async () => ({
       access_token: "xoxb-slack-secret",
       team_id: "T0123",
@@ -512,5 +513,81 @@ describe("Onboarding routes & Lite Web UI", () => {
       { store, nowSeconds: () => 1000 },
     );
     expect(await store.listConnections(tenantA.tenant_id)).toHaveLength(1);
+  });
+
+  it("blocks cross-tenant GitHub App installation hijacking and malformed POST bodies without 500s", async () => {
+    const store = new MemoryTenantStore();
+    const tenantB = await store.upsertTenantByGithubOwner({
+      github_user_id: "2",
+      github_login: "bob",
+    });
+    const stateB = await store.createOAuthState({
+      provider: "github_app",
+      tenant_id: tenantB.tenant_id,
+    });
+    const tokenB = await createSessionToken(
+      {
+        tenant_id: tenantB.tenant_id,
+        github_user_id: "2",
+        github_login: "bob",
+        exp: 999999,
+      },
+      SESSION_SECRET,
+    );
+    const env = makeEnv();
+
+    // Tenant B attempts to bind victim installation_id 9999 (not in listUserGithubInstallations) -> 403
+    const hijackInstallRes = await handleOnboardingRequest(
+      new Request(
+        `https://cloudwarden.example.com/onboarding/github-app/callback?installation_id=9999&code=gh_code&state=${stateB.state_nonce}`,
+        { headers: { cookie: `${SESSION_COOKIE_NAME}=${tokenB}` } },
+      ),
+      env,
+      {
+        store,
+        oauthClient: makeMockOAuthClient({
+          listUserGithubInstallations: async () => ["9001"],
+        }),
+        nowSeconds: () => 1000,
+      },
+    );
+    expect(hijackInstallRes?.status).toBe(403);
+    expect(await store.listConnections(tenantB.tenant_id)).toHaveLength(0);
+
+    // Malformed non-form POST body returns controlled 400 (never 500)
+    const badBodyRes = await handleOnboardingRequest(
+      new Request("https://cloudwarden.example.com/app/targets", {
+        method: "POST",
+        headers: {
+          cookie: `${SESSION_COOKIE_NAME}=${tokenB}`,
+          "content-type": "application/json",
+        },
+        body: "{not-form-data}",
+      }),
+      env,
+      { store, nowSeconds: () => 1000 },
+    );
+    expect(badBodyRes?.status).toBe(400);
+
+    // Failed upstream OAuth exchange returns controlled 400 (never 500)
+    const loginState = await store.createOAuthState({
+      provider: "github_login",
+    });
+    const failedExchangeRes = await handleOnboardingRequest(
+      new Request(
+        `https://cloudwarden.example.com/auth/github/callback?code=bad&state=${loginState.state_nonce}`,
+      ),
+      env,
+      {
+        store,
+        oauthClient: makeMockOAuthClient({
+          exchangeGithubCode: async () => {
+            throw new Error("bad_verification_code");
+          },
+        }),
+        nowSeconds: () => 1000,
+      },
+    );
+    expect(failedExchangeRes?.status).toBe(400);
   });
 });

@@ -28,6 +28,8 @@ export interface OAuthHttpClient {
 
   fetchGithubUser(accessToken: string): Promise<GithubOAuthUser>;
 
+  listUserGithubInstallations(accessToken: string): Promise<readonly string[]>;
+
   exchangeSlackCode(input: {
     readonly clientId: string;
     readonly clientSecret: string;
@@ -49,6 +51,14 @@ const GithubUserSchema = z.object({
   id: z.union([z.number(), z.string()]).transform(String),
   login: z.string().min(1),
   name: z.string().nullable().optional(),
+});
+
+const GithubInstallationsSchema = z.object({
+  installations: z.array(
+    z.object({
+      id: z.union([z.number(), z.string()]).transform(String),
+    }),
+  ),
 });
 
 const SlackOAuthSchema = z.object({
@@ -114,6 +124,23 @@ export class DefaultOAuthHttpClient implements OAuthHttpClient {
       login: parsed.login,
       ...(parsed.name ? { name: parsed.name } : {}),
     };
+  }
+
+  async listUserGithubInstallations(
+    accessToken: string,
+  ): Promise<readonly string[]> {
+    const res = await this.#fetch("https://api.github.com/user/installations", {
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        accept: "application/vnd.github+json",
+        "user-agent": "cloudwarden-control-plane",
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`GitHub /user/installations lookup failed (${res.status})`);
+    }
+    const parsed = GithubInstallationsSchema.parse(await res.json());
+    return parsed.installations.map((item) => item.id);
   }
 
   async exchangeSlackCode(input: {

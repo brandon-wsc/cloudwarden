@@ -1,3 +1,5 @@
+import { decodeBase64Url } from "../security/crypto.js";
+
 export interface AccessIdentity {
   readonly email: string;
   readonly subject: string;
@@ -19,13 +21,6 @@ export interface AccessGuardConfig {
   readonly teamDomain?: string;
   readonly audience?: string;
   readonly verifier?: AccessTokenVerifier;
-}
-
-function decodeBase64Url(segment: string): Uint8Array {
-  const padded = segment.replaceAll("-", "+").replaceAll("_", "/");
-  const padLen = (4 - (padded.length % 4)) % 4;
-  const binary = atob(padded + "=".repeat(padLen));
-  return Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
 }
 
 function decodeJwtPart<T>(segment: string): T | null {

@@ -75,7 +75,12 @@ function isHttpsRequest(request: Request, env: Env): boolean {
 }
 
 function sanitizeRedirectPath(candidate: string | null | undefined): string {
-  if (!candidate || !candidate.startsWith("/") || candidate.startsWith("//")) {
+  if (
+    !candidate ||
+    !candidate.startsWith("/") ||
+    candidate.startsWith("//") ||
+    candidate.startsWith("/\\")
+  ) {
     return "/app";
   }
   return candidate;
@@ -94,8 +99,10 @@ function htmlResponse(html: string, status = 200): Response {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
       "x-frame-options": "DENY",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
       "content-security-policy":
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+        "default-src 'none'; base-uri 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
     },
   });
 }
@@ -170,6 +177,14 @@ async function requireAuth(
   return { ok: true, auth: { session, sessionToken, secret, store } };
 }
 
+async function safeReadFormData(request: Request): Promise<FormData | null> {
+  try {
+    return await request.formData();
+  } catch {
+    return null;
+  }
+}
+
 async function requireAuthForm(
   request: Request,
   env: Env,
@@ -182,7 +197,13 @@ async function requireAuthForm(
   if (!authResult.ok) {
     return authResult;
   }
-  const form = await request.formData();
+  const form = await safeReadFormData(request);
+  if (!form) {
+    return {
+      ok: false,
+      response: Response.json({ error: "invalid_form_body" }, { status: 400 }),
+    };
+  }
   const valid = await verifyCsrfToken(
     authResult.auth.sessionToken,
     formField(form, "_csrf"),
@@ -233,10 +254,37 @@ function resolveGithubOAuthConfig(env: Env, deps: OnboardingDeps) {
   const clientId = env.GITHUB_OAUTH_CLIENT_ID;
   const clientSecret = env.GITHUB_OAUTH_CLIENT_SECRET;
   const sessionSecret = env.SESSION_SIGNING_SECRET;
-  if (!store || !clientId || !clientSecret || !sessionSecret) {
+  if (
+    !store ||
+    !clientId ||
+    !clientSecret ||
+    !sessionSecret ||
+    sessionSecret.length < 32
+  ) {
     return null;
   }
   return { store, clientId, clientSecret, sessionSecret };
+}
+
+async function exchangeGithubLoginUser(
+  client: OAuthHttpClient,
+  input: {
+    readonly clientId: string;
+    readonly clientSecret: string;
+    readonly code: string;
+    readonly redirectUri: string;
+  },
+) {
+  try {
+    const token = await client.exchangeGithubCode(input);
+    return await client.fetchGithubUser(token.access_token);
+  } catch {
+    return null;
+  }
+}
+
+function readQuery(url: URL, key: string): string {
+  return url.searchParams.get(key) ?? "";
 }
 
 async function handleGithubCallback(
@@ -252,25 +300,25 @@ async function handleGithubCallback(
     );
   }
   const url = new URL(request.url);
-  const code = url.searchParams.get("code") ?? "";
-  const stateNonce = url.searchParams.get("state") ?? "";
+  const code = readQuery(url, "code");
   const consumed = await cfg.store.consumeOAuthState(
-    stateNonce,
+    readQuery(url, "state"),
     "github_login",
   );
   if (!code || !consumed) {
     return Response.json({ error: "invalid_oauth_state" }, { status: 400 });
   }
 
-  const client = resolveOAuthClient(deps);
-  const redirectUri = `${resolveBaseUrl(request, env)}/auth/github/callback`;
-  const token = await client.exchangeGithubCode({
+  const user = await exchangeGithubLoginUser(resolveOAuthClient(deps), {
     clientId: cfg.clientId,
     clientSecret: cfg.clientSecret,
     code,
-    redirectUri,
+    redirectUri: `${resolveBaseUrl(request, env)}/auth/github/callback`,
   });
-  const user = await client.fetchGithubUser(token.access_token);
+  if (!user) {
+    return Response.json({ error: "oauth_exchange_failed" }, { status: 400 });
+  }
+
   const tenant = await cfg.store.upsertTenantByGithubOwner({
     github_user_id: user.id,
     github_login: user.login,
@@ -342,6 +390,55 @@ async function consumeTenantOAuthState(
   return Boolean(consumed && consumed.tenant_id === auth.session.tenant_id);
 }
 
+const INSTALLATION_ID_PATTERN = /^\d+$/;
+
+async function verifyGithubInstallationAccess(
+  client: OAuthHttpClient,
+  input: {
+    readonly clientId: string;
+    readonly clientSecret: string;
+    readonly code: string;
+    readonly redirectUri: string;
+    readonly installationId: string;
+  },
+): Promise<"ok" | "exchange_failed" | "not_authorized"> {
+  try {
+    const token = await client.exchangeGithubCode(input);
+    const installations = await client.listUserGithubInstallations(
+      token.access_token,
+    );
+    return installations.includes(input.installationId)
+      ? "ok"
+      : "not_authorized";
+  } catch {
+    return "exchange_failed";
+  }
+}
+
+function githubAccessErrorResponse(
+  access: "exchange_failed" | "not_authorized",
+): Response {
+  const isAuthz = access === "not_authorized";
+  return Response.json(
+    {
+      error: isAuthz ? "installation_not_authorized" : "oauth_exchange_failed",
+    },
+    { status: isAuthz ? 403 : 400 },
+  );
+}
+
+async function parseGithubAppCallback(
+  auth: AuthContext,
+  url: URL,
+): Promise<{ readonly installationId: string; readonly code: string } | null> {
+  const installationId = readQuery(url, "installation_id");
+  const code = readQuery(url, "code");
+  const stateOk = await consumeTenantOAuthState(auth, url, "github_app");
+  const valid =
+    INSTALLATION_ID_PATTERN.test(installationId) && Boolean(code) && stateOk;
+  return valid ? { installationId, code } : null;
+}
+
 async function handleGithubAppCallback(
   request: Request,
   env: Env,
@@ -351,26 +448,43 @@ async function handleGithubAppCallback(
   if (!authResult.ok) {
     return authResult.response;
   }
-  const url = new URL(request.url);
-  const installationId = url.searchParams.get("installation_id") ?? "";
-  const stateOk = await consumeTenantOAuthState(
+  const cfg = resolveGithubOAuthConfig(env, deps);
+  if (!cfg) {
+    return Response.json(
+      { error: "github_oauth_not_configured" },
+      { status: 503 },
+    );
+  }
+  const params = await parseGithubAppCallback(
     authResult.auth,
-    url,
-    "github_app",
+    new URL(request.url),
   );
-  if (!installationId || !stateOk) {
+  if (!params) {
     return Response.json({ error: "invalid_oauth_state" }, { status: 400 });
+  }
+  const access = await verifyGithubInstallationAccess(
+    resolveOAuthClient(deps),
+    {
+      clientId: cfg.clientId,
+      clientSecret: cfg.clientSecret,
+      code: params.code,
+      redirectUri: `${resolveBaseUrl(request, env)}/onboarding/github-app/callback`,
+      installationId: params.installationId,
+    },
+  );
+  if (access !== "ok") {
+    return githubAccessErrorResponse(access);
   }
   await authResult.auth.store.saveConnection(authResult.auth.session.tenant_id, {
     provider: "github",
-    external_id: installationId,
-    display_label: `GitHub App Installation #${installationId}`,
-    secret_plaintext: JSON.stringify({ installation_id: installationId }),
-    metadata: { installation_id: installationId },
+    external_id: params.installationId,
+    display_label: `GitHub App Installation #${params.installationId}`,
+    secret_plaintext: JSON.stringify({ installation_id: params.installationId }),
+    metadata: { installation_id: params.installationId },
   });
   return redirectWithNotice(
     "notice",
-    `Connected GitHub App installation #${installationId}.`,
+    `Connected GitHub App installation #${params.installationId}.`,
   );
 }
 
@@ -410,6 +524,22 @@ function resolveSlackCreds(env: Env) {
   };
 }
 
+async function safeExchangeSlackCode(
+  client: OAuthHttpClient,
+  input: {
+    readonly clientId: string;
+    readonly clientSecret: string;
+    readonly code: string;
+    readonly redirectUri: string;
+  },
+) {
+  try {
+    return await client.exchangeSlackCode(input);
+  } catch {
+    return null;
+  }
+}
+
 async function handleSlackCallback(
   request: Request,
   env: Env,
@@ -427,16 +557,19 @@ async function handleSlackCallback(
     );
   }
   const url = new URL(request.url);
-  const code = url.searchParams.get("code") ?? "";
+  const code = readQuery(url, "code");
   const stateOk = await consumeTenantOAuthState(authResult.auth, url, "slack");
   if (!code || !stateOk) {
     return Response.json({ error: "invalid_oauth_state" }, { status: 400 });
   }
-  const slack = await resolveOAuthClient(deps).exchangeSlackCode({
+  const slack = await safeExchangeSlackCode(resolveOAuthClient(deps), {
     ...creds,
     code,
     redirectUri: `${resolveBaseUrl(request, env)}/onboarding/slack/callback`,
   });
+  if (!slack) {
+    return Response.json({ error: "oauth_exchange_failed" }, { status: 400 });
+  }
   await authResult.auth.store.saveConnection(authResult.auth.session.tenant_id, {
     provider: "slack",
     external_id: slack.team_id,

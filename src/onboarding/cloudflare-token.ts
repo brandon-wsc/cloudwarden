@@ -66,13 +66,27 @@ const TokenDetailSchema = z.object({
     .optional(),
 });
 
-const WRITE_SCOPE_PATTERN = /\b(write|edit|admin|delete|purge|create|update)\b/i;
+const READ_SCOPE_PATTERN = /\bread\b/i;
+const WRITE_SCOPE_PATTERN =
+  /\b(write|edit|admin|administrator|delete|purge|create|update|manage|deploy)\b/i;
 
 function cfHeaders(token: string): HeadersInit {
   return {
     authorization: `Bearer ${token}`,
     accept: "application/json",
   };
+}
+
+async function safeReadJson(res: Response): Promise<unknown> {
+  try {
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+function isReadOnlyGroupName(name: string): boolean {
+  return READ_SCOPE_PATTERN.test(name) && !WRITE_SCOPE_PATTERN.test(name);
 }
 
 function inspectPolicies(
@@ -89,11 +103,14 @@ function inspectPolicies(
       return { ok: false, offendingName: `effect:${policy.effect}` };
     }
     for (const group of policy.permission_groups) {
-      if (WRITE_SCOPE_PATTERN.test(group.name)) {
+      if (!isReadOnlyGroupName(group.name)) {
         return { ok: false, offendingName: group.name };
       }
       names.push(group.name);
     }
+  }
+  if (names.length === 0) {
+    return { ok: false, offendingName: "empty_permission_groups" };
   }
   return { ok: true, permissionNames: names };
 }
@@ -118,7 +135,7 @@ async function fetchTokenStatus(
       },
     };
   }
-  const parsed = VerifyTokenSchema.safeParse(await res.json());
+  const parsed = VerifyTokenSchema.safeParse(await safeReadJson(res));
   if (!parsed.success || !parsed.data.success || !parsed.data.result) {
     return {
       ok: false,
@@ -178,7 +195,7 @@ async function fetchAndValidatePolicies(
       "Cannot inspect token permissions; create the token from the read-only template.",
     );
   }
-  const policies = extractPolicies(await res.json());
+  const policies = extractPolicies(await safeReadJson(res));
   if (!policies) {
     return unverifiableScope(
       "Token policies could not be verified as read-only.",

@@ -22,14 +22,12 @@ import {
 const DEFAULT_OAUTH_STATE_TTL_SECONDS = 600;
 const CURRENT_KEY_VERSION = 1;
 
-interface ConnectionRow {
+interface ConnectionSummaryRow {
   readonly connection_id: string;
   readonly tenant_id: string;
   readonly provider: ConnectionProvider;
   readonly external_id: string;
   readonly display_label: string;
-  readonly ciphertext_b64: string;
-  readonly iv_b64: string;
   readonly key_version: number;
   readonly metadata_json: string;
   readonly created_at: string;
@@ -51,7 +49,9 @@ function parseMetadata(json: string): Readonly<Record<string, string>> {
   }
 }
 
-function toConnectionSummary(row: ConnectionRow): TenantConnectionSummary {
+function toConnectionSummary(
+  row: ConnectionSummaryRow,
+): TenantConnectionSummary {
   return {
     connection_id: row.connection_id,
     tenant_id: row.tenant_id,
@@ -196,7 +196,7 @@ export class D1TenantStore implements TenantStore {
         now,
         now,
       )
-      .first<ConnectionRow>();
+      .first<ConnectionSummaryRow>();
 
     if (!row) {
       throw new Error("Failed to save tenant connection");
@@ -210,14 +210,13 @@ export class D1TenantStore implements TenantStore {
     const { results } = await this.#db
       .prepare(
         `SELECT connection_id, tenant_id, provider, external_id, display_label,
-                '' AS ciphertext_b64, '' AS iv_b64, key_version, metadata_json,
-                created_at, updated_at
+                key_version, metadata_json, created_at, updated_at
          FROM tenant_connections
          WHERE tenant_id = ?
          ORDER BY provider ASC, created_at ASC`,
       )
       .bind(tenantId)
-      .all<ConnectionRow>();
+      .all<ConnectionSummaryRow>();
     return results.map(toConnectionSummary);
   }
 

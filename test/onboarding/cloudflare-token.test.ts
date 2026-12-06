@@ -128,4 +128,60 @@ describe("Cloudflare read-only token verifier", () => {
       expect(result.code).toBe("unverifiable_scope");
     }
   });
+
+  it("fails closed on empty permission_groups or non-read permission names like Account Administrator", async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/user/tokens/verify")) {
+        return jsonResponse({
+          success: true,
+          result: { id: "tok_admin", status: "active" },
+        });
+      }
+      return jsonResponse({
+        success: true,
+        result: {
+          policies: [
+            {
+              effect: "allow",
+              permission_groups: [{ id: "9", name: "Account Administrator" }],
+            },
+          ],
+        },
+      });
+    };
+
+    const adminRes = await verifyReadOnlyCloudflareToken(
+      "cf-admin-token",
+      "acct_1",
+      mockFetch,
+    );
+    expect(adminRes.ok).toBe(false);
+    if (!adminRes.ok) {
+      expect(adminRes.code).toBe("write_scope_rejected");
+    }
+
+    const emptyFetch: typeof fetch = async (input) => {
+      if (String(input).endsWith("/user/tokens/verify")) {
+        return jsonResponse({
+          success: true,
+          result: { id: "tok_empty", status: "active" },
+        });
+      }
+      return jsonResponse({
+        success: true,
+        result: { policies: [{ effect: "allow", permission_groups: [] }] },
+      });
+    };
+
+    const emptyRes = await verifyReadOnlyCloudflareToken(
+      "cf-empty-token",
+      "acct_1",
+      emptyFetch,
+    );
+    expect(emptyRes.ok).toBe(false);
+    if (!emptyRes.ok) {
+      expect(emptyRes.code).toBe("write_scope_rejected");
+    }
+  });
 });
