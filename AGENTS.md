@@ -12,6 +12,7 @@ Cloudflare-native FinOps and AIOps control plane (TypeScript on Cloudflare Worke
 |---------|-----------|-------|
 | Domain glossary | [`CONTEXT.md`](CONTEXT.md) | Terms only — no implementation |
 | Locked decisions (ADR) | [`docs/adr/`](docs/adr/) | Prefer ADR over chat memory |
+| Test policy | [`docs/TESTING.md`](docs/TESTING.md) | Risk-based gates; zero live calls in CI; Live-Surface Evidence |
 | Rate card | `pricing/` (when added) | Versioned published unit prices + `pricing_as_of` ([ADR 0003](docs/adr/0003-pull-only-target-config-and-versioned-rate-card.md)) |
 
 ## Hard boundaries
