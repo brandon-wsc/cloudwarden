@@ -12,6 +12,7 @@ import { parseTargetsRegistry } from "./domain/target-config.js";
 import type { Env } from "./env.js";
 import { handleMcpRequest } from "./mcp/handler.js";
 import { handleOnboardingRequest } from "./onboarding/routes.js";
+import { PullOnlyTargetConfigLoader } from "./telemetry/config-loader.js";
 import { createDefaultToolRegistry } from "./tools/registry.js";
 
 export { IncidentSession } from "./runtime/incident-session.js";
@@ -19,6 +20,7 @@ export { RemediationWorkflow } from "./runtime/remediation-workflow.js";
 
 const DEFAULT_TOOL_REGISTRY = createDefaultToolRegistry();
 const ISOLATE_DEDUP_STORE = new MemoryEventDedupStore();
+const ISOLATE_CONFIG_LOADER = new PullOnlyTargetConfigLoader();
 
 function buildChannelRegistry(env: Env): ChannelRegistry {
   const registry = new ChannelRegistry();
@@ -112,6 +114,8 @@ export default {
     env: Env,
     ctx: ExecutionContext,
   ): Promise<void> {
-    ctx.waitUntil(runScheduledDetection(env));
+    ctx.waitUntil(
+      runScheduledDetection(env, { configLoader: ISOLATE_CONFIG_LOADER }),
+    );
   },
 } satisfies ExportedHandler<Env>;

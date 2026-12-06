@@ -143,4 +143,70 @@ describe("GitHubAppClient & PullOnlyTargetConfigLoader", () => {
     expect(second.warning).toContain("Forbidden secret-like key");
     expect(second.config.telemetry.workers).toEqual(["cardex-api"]);
   });
+
+  it("rejects path traversal segments and creates Draft PRs off slash-named branches", async () => {
+    const pem = await generateTestPkcs8Pem();
+    const seenUrls: string[] = [];
+    let draftFlag: unknown;
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.endsWith("/access_tokens")) {
+        return jsonResponse({
+          token: "ghs_tok",
+          expires_at: "2099-01-01T00:00:00Z",
+        });
+      }
+      if (url.endsWith("/git/ref/heads/release/v1.0")) {
+        return jsonResponse({ object: { sha: "base_sha_123" } });
+      }
+      if (url.endsWith("/git/refs")) {
+        return jsonResponse({ ref: "refs/heads/fix/cw-1" }, 201);
+      }
+      if (url.includes("/contents/src/config.ts") && init?.method === "PUT") {
+        return jsonResponse({ content: { sha: "new_sha" } }, 200);
+      }
+      if (url.includes("/contents/src/config.ts")) {
+        return jsonResponse({ message: "Not Found" }, 404);
+      }
+      if (url.endsWith("/pulls")) {
+        const body = JSON.parse(String(init?.body)) as { draft?: boolean };
+        draftFlag = body.draft;
+        return jsonResponse(
+          { number: 42, html_url: "https://github.com/brandon-wsc/cardex/pull/42" },
+          201,
+        );
+      }
+      return jsonResponse({}, 404);
+    };
+
+    const client = new GitHubAppClient({
+      appId: "12345",
+      privateKeyPem: pem,
+      installationId: "9001",
+      fetchFn: mockFetch,
+    });
+
+    await expect(
+      client.readFile("brandon-wsc/cardex", "../pulls", "main"),
+    ).rejects.toThrow(/Unsafe file path segment/);
+    await expect(
+      client.readFile("../evil", "cloudwarden.json", "main"),
+    ).rejects.toThrow(/Unsafe repo owner segment/);
+
+    const pr = await client.createDraftPr({
+      repo: "brandon-wsc/cardex",
+      base_branch: "release/v1.0",
+      head_branch: "fix/cw-1",
+      title: "fix(d1): add index",
+      body: "Approved remediation",
+      files: [{ path: "src/config.ts", content: "export const x = 1;\n" }],
+    });
+    expect(pr.number).toBe(42);
+    expect(draftFlag).toBe(true);
+    expect(
+      seenUrls.some((u) => u.endsWith("/git/ref/heads/release/v1.0")),
+    ).toBe(true);
+  });
 });

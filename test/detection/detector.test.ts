@@ -6,6 +6,7 @@ import type { TargetRegistryEntry } from "../../src/domain/types.js";
 import type { Env } from "../../src/env.js";
 import type { CloudflareTelemetryPort } from "../../src/ports/cloudflare-telemetry.js";
 import type { GitHubAppPort } from "../../src/ports/github.js";
+import type { TenantStore } from "../../src/ports/tenant-store.js";
 
 const SAMPLE_TARGET: TargetRegistryEntry = {
   target_id: "cardex",
@@ -177,5 +178,72 @@ describe("Deterministic FinOps & AIOps detector", () => {
     expect(
       result.results.find((r) => r.target_id === "broken-target")?.error,
     ).toContain("Simulated Cloudflare API timeout");
+  });
+
+  it("isolates decryption errors across Tenants in multi-tenant Cron batch", async () => {
+    const env: Env = {
+      INCIDENT_SESSION: {} as DurableObjectNamespace,
+      REMEDIATION_WORKFLOW: {} as Workflow,
+    };
+
+    const mockStore = {
+      listTenants: async () => [
+        {
+          tenant_id: "ten_corrupt",
+          slug: "corrupt",
+          display_name: "Corrupt",
+          owner_github_user_id: "1",
+          owner_github_login: "corrupt",
+          ai_daily_budget_usd: 2,
+          created_at: "2026-12-06T00:00:00Z",
+          updated_at: "2026-12-06T00:00:00Z",
+        },
+        {
+          tenant_id: "ten_healthy",
+          slug: "healthy",
+          display_name: "Healthy",
+          owner_github_user_id: "2",
+          owner_github_login: "healthy",
+          ai_daily_budget_usd: 2,
+          created_at: "2026-12-06T00:00:00Z",
+          updated_at: "2026-12-06T00:00:00Z",
+        },
+      ],
+      listTargets: async (tenantId: string) => [
+        {
+          ...SAMPLE_TARGET,
+          target_id: tenantId === "ten_corrupt" ? "bad-app" : "good-app",
+          cloudflare_account_id:
+            tenantId === "ten_corrupt" ? "acct_bad" : "acct_good",
+        },
+      ],
+      listConnections: async () => [],
+      getConnectionSecret: async (tenantId: string) => {
+        if (tenantId === "ten_corrupt") {
+          throw new Error("AES-GCM authentication tag mismatch");
+        }
+        return "cf-ro-good-token";
+      },
+    } as unknown as TenantStore;
+
+    const mockTelemetry: CloudflareTelemetryPort = {
+      fetchWorkerUsage: async () => [],
+      fetchD1Usage: async () => [],
+      queryAnalyticsEngineSql: async () => ({ rows: [], rows_read: 0 }),
+    };
+
+    const result = await runScheduledDetection(env, {
+      store: mockStore,
+      createTelemetryPort: () => mockTelemetry,
+      nowMs: () => Date.parse("2026-12-06T12:00:00.000Z"),
+    });
+
+    expect(result.evaluated_targets).toBe(2);
+    expect(
+      result.results.find((r) => r.tenant_id === "ten_corrupt")?.error,
+    ).toContain("AES-GCM authentication tag mismatch");
+    expect(
+      result.results.find((r) => r.tenant_id === "ten_healthy")?.error,
+    ).toBeUndefined();
   });
 });

@@ -62,6 +62,11 @@ const GitRefSchema = z.object({
 });
 
 function pemToDerBytes(pem: string): Uint8Array {
+  if (pem.includes("BEGIN RSA PRIVATE KEY")) {
+    throw new Error(
+      "GitHub App private key must be PKCS#8 (BEGIN PRIVATE KEY), not PKCS#1 (BEGIN RSA PRIVATE KEY)",
+    );
+  }
   const body = pem
     .replaceAll(/-----BEGIN [A-Z ]+-----/g, "")
     .replaceAll(/-----END [A-Z ]+-----/g, "")
@@ -106,20 +111,52 @@ export async function mintGitHubAppJwt(
   return `${signingInput}.${encodeBase64Url(new Uint8Array(sig))}`;
 }
 
+function hasControlOrBackslash(segment: string): boolean {
+  for (let i = 0; i < segment.length; i += 1) {
+    const code = segment.charCodeAt(i);
+    if (code < 32 || code === 92) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function assertSafeSegment(segment: string, label: string): void {
+  if (
+    !segment ||
+    segment === "." ||
+    segment === ".." ||
+    hasControlOrBackslash(segment)
+  ) {
+    throw new Error(`Unsafe ${label} segment: ${segment}`);
+  }
+}
+
 function splitRepo(repo: string): readonly [string, string] {
   const parts = repo.split("/");
-  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+  if (parts.length !== 2) {
     throw new Error(`Invalid GitHub repo format: ${repo}`);
   }
-  return [parts[0], parts[1]];
+  const [owner, name] = parts as [string, string];
+  assertSafeSegment(owner, "repo owner");
+  assertSafeSegment(name, "repo name");
+  return [owner, name];
+}
+
+function encodeSafePathSegments(rawPath: string, label: string): string {
+  const trimmed = rawPath.replace(/^\/+|\/+$/g, "");
+  if (!trimmed) {
+    throw new Error(`Empty ${label}`);
+  }
+  const segments = trimmed.split("/");
+  for (const segment of segments) {
+    assertSafeSegment(segment, label);
+  }
+  return segments.map(encodeURIComponent).join("/");
 }
 
 function encodeRepoPath(filePath: string): string {
-  return filePath
-    .split("/")
-    .filter(Boolean)
-    .map(encodeURIComponent)
-    .join("/");
+  return encodeSafePathSegments(filePath, "file path");
 }
 
 function githubHeaders(token: string): HeadersInit {
@@ -289,8 +326,9 @@ export class GitHubAppClient implements GitHubAppPort {
     branch: string,
     token: string,
   ): Promise<string> {
+    const encodedBranch = encodeSafePathSegments(branch, "branch name");
     const res = await this.#fetch(
-      `${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/git/ref/heads/${encodeURIComponent(branch)}`,
+      `${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/git/ref/heads/${encodedBranch}`,
       { headers: githubHeaders(token) },
     );
     if (!res.ok) {

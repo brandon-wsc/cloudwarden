@@ -74,7 +74,8 @@ async function evaluateSingleTarget(input: {
       tenant_id: input.tenantId,
       target_id: input.target.target_id,
       findings: [],
-      warning: "No read-only Cloudflare API token configured for this account.",
+      warning:
+        "No read-only Cloudflare API token configured for this Target's Cloudflare account.",
     };
   }
   try {
@@ -125,6 +126,83 @@ async function resolveTenantGitHubPort(
   return ghConn ? createGitHubPort(ghConn.external_id, env) : null;
 }
 
+async function evaluateTenantTarget(
+  store: TenantStore,
+  tenantId: string,
+  target: TargetRegistryEntry,
+  github: GitHubAppPort | null,
+  deps: Required<
+    Pick<
+      CronRunnerDeps,
+      "configLoader" | "createTelemetryPort" | "createGitHubPort"
+    >
+  >,
+  window: TimeWindow,
+): Promise<TargetRunSummary> {
+  let cfToken: string | null;
+  try {
+    cfToken = await store.getConnectionSecret(
+      tenantId,
+      "cloudflare",
+      target.cloudflare_account_id,
+    );
+  } catch (error) {
+    return {
+      tenant_id: tenantId,
+      target_id: target.target_id,
+      findings: [],
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  return evaluateSingleTarget({
+    tenantId,
+    target,
+    cfToken,
+    github,
+    configLoader: deps.configLoader,
+    createTelemetryPort: deps.createTelemetryPort,
+    window,
+  });
+}
+
+async function runTenantTargets(
+  store: TenantStore,
+  tenantId: string,
+  env: Env,
+  deps: Required<
+    Pick<
+      CronRunnerDeps,
+      "configLoader" | "createTelemetryPort" | "createGitHubPort"
+    >
+  >,
+  window: TimeWindow,
+): Promise<readonly TargetRunSummary[]> {
+  let targets: readonly TargetRegistryEntry[];
+  let github: GitHubAppPort | null;
+  try {
+    [targets, github] = await Promise.all([
+      store.listTargets(tenantId),
+      resolveTenantGitHubPort(store, tenantId, env, deps.createGitHubPort),
+    ]);
+  } catch (error) {
+    return [
+      {
+        tenant_id: tenantId,
+        target_id: "*",
+        findings: [],
+        error: error instanceof Error ? error.message : String(error),
+      },
+    ];
+  }
+  const summaries: TargetRunSummary[] = [];
+  for (const target of targets) {
+    summaries.push(
+      await evaluateTenantTarget(store, tenantId, target, github, deps, window),
+    );
+  }
+  return summaries;
+}
+
 async function runMultiTenantBatch(
   store: TenantStore,
   env: Env,
@@ -138,33 +216,15 @@ async function runMultiTenantBatch(
 ): Promise<readonly TargetRunSummary[]> {
   const tenants = await store.listTenants();
   const summaries: TargetRunSummary[] = [];
-
   for (const tenant of tenants) {
-    const targets = await store.listTargets(tenant.tenant_id);
-    const github = await resolveTenantGitHubPort(
+    const tenantResults = await runTenantTargets(
       store,
       tenant.tenant_id,
       env,
-      deps.createGitHubPort,
+      deps,
+      window,
     );
-    for (const target of targets) {
-      const cfToken = await store.getConnectionSecret(
-        tenant.tenant_id,
-        "cloudflare",
-        target.cloudflare_account_id,
-      );
-      summaries.push(
-        await evaluateSingleTarget({
-          tenantId: tenant.tenant_id,
-          target,
-          cfToken,
-          github,
-          configLoader: deps.configLoader,
-          createTelemetryPort: deps.createTelemetryPort,
-          window,
-        }),
-      );
-    }
+    summaries.push(...tenantResults);
   }
   return summaries;
 }

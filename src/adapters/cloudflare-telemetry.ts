@@ -1,7 +1,6 @@
 import { z } from "zod";
 import type {
   AnalyticsEngineQueryResult,
-  AnalyticsEngineRow,
   CloudflareTelemetryPort,
   D1UsagePoint,
   TimeWindow,
@@ -116,17 +115,24 @@ function toUtcDate(iso: string): string {
   return iso.slice(0, 10);
 }
 
+interface WorkerAccumulator {
+  readonly script_name: string;
+  readonly requests: number;
+  readonly errors: number;
+  readonly cpu_time_us: number;
+  readonly subrequests: number;
+}
+
 function addWorkerPoint(
-  prev: WorkerUsagePoint | undefined,
+  prev: WorkerAccumulator | undefined,
   g: z.infer<typeof WorkerGroupSchema>,
-): WorkerUsagePoint {
-  const cpuMs = Math.round(g.sum.cpuTimeUs / 1000);
+): WorkerAccumulator {
   if (!prev) {
     return {
       script_name: g.dimensions.scriptName,
       requests: g.sum.requests,
       errors: g.sum.errors,
-      cpu_time_ms: cpuMs,
+      cpu_time_us: g.sum.cpuTimeUs,
       subrequests: g.sum.subrequests,
     };
   }
@@ -134,7 +140,7 @@ function addWorkerPoint(
     script_name: prev.script_name,
     requests: prev.requests + g.sum.requests,
     errors: prev.errors + g.sum.errors,
-    cpu_time_ms: prev.cpu_time_ms + cpuMs,
+    cpu_time_us: prev.cpu_time_us + g.sum.cpuTimeUs,
     subrequests: prev.subrequests + g.sum.subrequests,
   };
 }
@@ -142,12 +148,18 @@ function addWorkerPoint(
 function mergeWorkerGroups(
   groups: readonly z.infer<typeof WorkerGroupSchema>[],
 ): readonly WorkerUsagePoint[] {
-  const byScript = new Map<string, WorkerUsagePoint>();
+  const byScript = new Map<string, WorkerAccumulator>();
   for (const g of groups) {
     const name = g.dimensions.scriptName;
     byScript.set(name, addWorkerPoint(byScript.get(name), g));
   }
-  return [...byScript.values()];
+  return [...byScript.values()].map((acc) => ({
+    script_name: acc.script_name,
+    requests: acc.requests,
+    errors: acc.errors,
+    cpu_time_ms: Math.round(acc.cpu_time_us / 1000),
+    subrequests: acc.subrequests,
+  }));
 }
 
 function addD1Point(
@@ -289,7 +301,7 @@ export class CloudflareTelemetryAdapter implements CloudflareTelemetryPort {
     }
     const parsed = AeResponseSchema.parse(await res.json());
     return {
-      rows: parsed.data as readonly AnalyticsEngineRow[],
+      rows: parsed.data,
       rows_read: parsed.rows,
     };
   }
