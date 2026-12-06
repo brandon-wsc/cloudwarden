@@ -1,6 +1,6 @@
 # 0004 — Deterministic detection first and AI Gateway self-budget circuit breaker
 
-Status: accepted
+Status: accepted (amended for per-Tenant budget caps by [ADR 0005](0005-multi-tenant-oauth-and-lite-onboarding-ui.md))
 
 Scheduled anomaly and budget checks run purely in deterministic TypeScript with zero LLM calls. Frontier LLM reasoning is invoked only when a Finding triggers triage or an operator engages in an Incident thread, routed through Cloudflare AI Gateway with hard per-incident tool-loop limits and a daily USD budget cap.
 
