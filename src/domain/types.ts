@@ -44,6 +44,7 @@ export interface Tenant {
   readonly owner_github_user_id: string;
   readonly owner_github_login: string;
   readonly ai_daily_budget_usd: number;
+  readonly session_version: number;
   readonly created_at: string;
   readonly updated_at: string;
 }

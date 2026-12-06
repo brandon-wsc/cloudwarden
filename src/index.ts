@@ -24,6 +24,7 @@ import {
   handleDetectedFinding,
 } from "./runtime/incident-router.js";
 import { resolveChannelAdapter } from "./runtime/remediation-workflow.js";
+import { resolveBaseUrl } from "./security/base-url.js";
 import { D1TenantStore } from "./storage/d1-tenant-store.js";
 import { PullOnlyTargetConfigLoader } from "./telemetry/config-loader.js";
 import { createDefaultToolRegistry, type ToolContext } from "./tools/registry.js";
@@ -35,17 +36,39 @@ const DEFAULT_TOOL_REGISTRY = createDefaultToolRegistry();
 const ISOLATE_DEDUP_STORE = new MemoryEventDedupStore();
 const ISOLATE_CONFIG_LOADER = new PullOnlyTargetConfigLoader();
 
+function createMultiTenantStore(env: Env): D1TenantStore | null {
+  if (!env.DB || !env.ENCRYPTION_MASTER_KEY) {
+    return null;
+  }
+  return new D1TenantStore(env.DB, env.ENCRYPTION_MASTER_KEY);
+}
+
 function buildChannelRegistry(env: Env): ChannelRegistry {
   const registry = new ChannelRegistry();
-  const multiTenantMode = Boolean(env.DB && env.ENCRYPTION_MASTER_KEY);
+  const store = createMultiTenantStore(env);
   if (env.SLACK_SIGNING_SECRET) {
     registry.register(
       new SlackAdapter({
         signingSecret: env.SLACK_SIGNING_SECRET,
         botToken: env.SLACK_BOT_TOKEN ?? "",
         defaultChannelId: env.SLACK_DEFAULT_CHANNEL_ID ?? "",
-        allowedApproverIds: parseAllowedApproverIds(env.ALLOWED_APPROVER_IDS),
-        deferApproverCheck: multiTenantMode,
+        ...(store
+          ? {
+              isApproverAllowed: async ({ actorId, teamId }) =>
+                teamId
+                  ? store.isChannelApproverByExternalId(
+                      "slack",
+                      teamId,
+                      "slack",
+                      actorId,
+                    )
+                  : false,
+            }
+          : {
+              allowedApproverIds: parseAllowedApproverIds(
+                env.ALLOWED_APPROVER_IDS,
+              ),
+            }),
         dedupStore: ISOLATE_DEDUP_STORE,
       }),
     );
@@ -118,8 +141,14 @@ async function handleWebhookRoute(
   return result.ackResponse;
 }
 
-function resolveBaseUrl(request: Request, env: Env): string {
-  return (env.APP_BASE_URL ?? new URL(request.url).origin).replace(/\/+$/, "");
+function isMcpOrOAuthPathname(pathname: string): boolean {
+  return (
+    pathname === "/mcp" ||
+    pathname === "/.well-known/oauth-protected-resource" ||
+    pathname === "/.well-known/oauth-authorization-server" ||
+    pathname === "/oauth/authorize" ||
+    pathname === "/oauth/token"
+  );
 }
 
 function isMultiTenantOAuthReady(env: Env): boolean {
@@ -180,25 +209,61 @@ async function resolveMcpToolContext(
   return { targets: parseTargetsRegistry(env.TARGETS_REGISTRY_JSON) };
 }
 
+function buildMcpOAuthRouteConfig(
+  baseUrl: string,
+  env: Env,
+): {
+  readonly oauthGuard:
+    | { readonly signingSecret: string; readonly resourceMetadataUrl: string }
+    | undefined;
+  readonly routeConfig: Parameters<typeof handleMcpOAuthRequest>[1];
+} {
+  if (!isMultiTenantOAuthReady(env)) {
+    return {
+      oauthGuard: undefined,
+      routeConfig: { baseUrl, codeStore: null },
+    };
+  }
+  const store = createMultiTenantStore(env);
+  const signingSecret = env.SESSION_SIGNING_SECRET!;
+  return {
+    oauthGuard: {
+      signingSecret,
+      resourceMetadataUrl: `${baseUrl}/.well-known/oauth-protected-resource`,
+    },
+    routeConfig: {
+      baseUrl,
+      signingSecret,
+      codeStore: new D1McpOAuthCodeStore(env.DB!),
+      ...(store
+        ? {
+            isSessionVersionValid: async (tenantId, sv) => {
+              const tenant = await store.getTenant(tenantId);
+              return tenant !== null && tenant.session_version === sv;
+            },
+          }
+        : {}),
+    },
+  };
+}
+
 async function handleMcpAndOAuthRoutes(
   pathname: string,
   request: Request,
   env: Env,
 ): Promise<Response | null> {
+  if (!isMcpOrOAuthPathname(pathname)) {
+    return null;
+  }
   const baseUrl = resolveBaseUrl(request, env);
-  const oauthReady = isMultiTenantOAuthReady(env);
-  const oauthGuard = oauthReady
-    ? {
-        signingSecret: env.SESSION_SIGNING_SECRET!,
-        resourceMetadataUrl: `${baseUrl}/.well-known/oauth-protected-resource`,
-      }
-    : undefined;
-
-  const oauthResponse = await handleMcpOAuthRequest(request, {
-    baseUrl,
-    ...(oauthGuard ? { signingSecret: oauthGuard.signingSecret } : {}),
-    codeStore: oauthReady ? new D1McpOAuthCodeStore(env.DB!) : null,
-  });
+  if (!baseUrl) {
+    return Response.json(
+      { error: "app_base_url_not_configured" },
+      { status: 503 },
+    );
+  }
+  const { oauthGuard, routeConfig } = buildMcpOAuthRouteConfig(baseUrl, env);
+  const oauthResponse = await handleMcpOAuthRequest(request, routeConfig);
   if (oauthResponse) {
     return oauthResponse;
   }
@@ -215,6 +280,20 @@ async function handleMcpAndOAuthRoutes(
     (auth) => resolveMcpToolContext(env, auth),
     oauthGuard,
   );
+}
+
+async function purgeExpiredOAuthRecords(env: Env): Promise<void> {
+  if (!env.DB) {
+    return;
+  }
+  const tasks: Promise<number>[] = [
+    new D1McpOAuthCodeStore(env.DB).purgeExpiredCodes(),
+  ];
+  const store = createMultiTenantStore(env);
+  if (store) {
+    tasks.push(store.purgeExpiredOAuthStates());
+  }
+  await Promise.all(tasks);
 }
 
 export default {
@@ -256,10 +335,13 @@ export default {
     ctx: ExecutionContext,
   ): Promise<void> {
     ctx.waitUntil(
-      runScheduledDetection(env, {
-        configLoader: ISOLATE_CONFIG_LOADER,
-        onFindings: (input) => handleScheduledFindings(env, input),
-      }),
+      Promise.all([
+        purgeExpiredOAuthRecords(env),
+        runScheduledDetection(env, {
+          configLoader: ISOLATE_CONFIG_LOADER,
+          onFindings: (input) => handleScheduledFindings(env, input),
+        }),
+      ]),
     );
   },
 } satisfies ExportedHandler<Env>;

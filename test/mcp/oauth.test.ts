@@ -22,6 +22,7 @@ async function makeSessionCookie(tenantId: string, githubUserId: string) {
       tenant_id: tenantId,
       github_user_id: githubUserId,
       github_login: "brandon",
+      sv: 1,
       exp: 9_999_999_999,
     },
     SIGNING_SECRET,

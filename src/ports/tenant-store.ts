@@ -60,6 +60,8 @@ export interface TenantStore {
 
   updateTenantAiBudget(tenantId: string, dailyBudgetUsd: number): Promise<void>;
 
+  incrementSessionVersion(tenantId: string): Promise<number>;
+
   saveConnection(
     tenantId: string,
     input: SaveConnectionInput,
@@ -72,6 +74,12 @@ export interface TenantStore {
     provider: ConnectionProvider,
     externalId: string,
   ): Promise<string | null>;
+
+  hasConnection(
+    tenantId: string,
+    provider: ConnectionProvider,
+    externalId: string,
+  ): Promise<boolean>;
 
   deleteConnection(tenantId: string, connectionId: string): Promise<boolean>;
 
@@ -101,6 +109,13 @@ export interface TenantStore {
     channelUserId: string,
   ): Promise<boolean>;
 
+  isChannelApproverByExternalId(
+    provider: ConnectionProvider,
+    externalId: string,
+    channelKind: ChannelKind,
+    channelUserId: string,
+  ): Promise<boolean>;
+
   createOAuthState(input: {
     readonly provider: OAuthStateProvider;
     readonly tenant_id?: string | null;
@@ -112,6 +127,8 @@ export interface TenantStore {
     stateNonce: string,
     expectedProvider: OAuthStateProvider,
   ): Promise<OAuthStateRecord | null>;
+
+  purgeExpiredOAuthStates(nowSeconds?: number): Promise<number>;
 
   getAiDailySpend(tenantId: string, spendDate: string): Promise<number>;
 
