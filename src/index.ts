@@ -5,13 +5,20 @@ import {
 } from "./channels/slack/adapter.js";
 import {
   MemoryEventDedupStore,
-  type ChannelInboundEvent,
 } from "./channels/types.js";
 import { runScheduledDetection } from "./detection/cron-runner.js";
 import { parseTargetsRegistry } from "./domain/target-config.js";
+import type { Finding, Target } from "./domain/types.js";
 import type { Env } from "./env.js";
 import { handleMcpRequest } from "./mcp/handler.js";
 import { handleOnboardingRequest } from "./onboarding/routes.js";
+import {
+  createAiGatewayForTenant,
+  dispatchInboundEvent,
+  handleDetectedFinding,
+} from "./runtime/incident-router.js";
+import { resolveChannelAdapter } from "./runtime/remediation-workflow.js";
+import { D1TenantStore } from "./storage/d1-tenant-store.js";
 import { PullOnlyTargetConfigLoader } from "./telemetry/config-loader.js";
 import { createDefaultToolRegistry } from "./tools/registry.js";
 
@@ -24,6 +31,7 @@ const ISOLATE_CONFIG_LOADER = new PullOnlyTargetConfigLoader();
 
 function buildChannelRegistry(env: Env): ChannelRegistry {
   const registry = new ChannelRegistry();
+  const multiTenantMode = Boolean(env.DB && env.ENCRYPTION_MASTER_KEY);
   if (env.SLACK_SIGNING_SECRET) {
     registry.register(
       new SlackAdapter({
@@ -31,6 +39,7 @@ function buildChannelRegistry(env: Env): ChannelRegistry {
         botToken: env.SLACK_BOT_TOKEN ?? "",
         defaultChannelId: env.SLACK_DEFAULT_CHANNEL_ID ?? "",
         allowedApproverIds: parseAllowedApproverIds(env.ALLOWED_APPROVER_IDS),
+        deferApproverCheck: multiTenantMode,
         dedupStore: ISOLATE_DEDUP_STORE,
       }),
     );
@@ -38,12 +47,46 @@ function buildChannelRegistry(env: Env): ChannelRegistry {
   return registry;
 }
 
-async function dispatchInboundEvent(
-  event: ChannelInboundEvent,
-  _env: Env,
+async function handleScheduledFindings(
+  env: Env,
+  input: {
+    readonly tenantId: string;
+    readonly target: Target;
+    readonly findings: readonly Finding[];
+  },
 ): Promise<void> {
-  // Wired to IncidentSession DO & RemediationWorkflow in PR 3.
-  void event;
+  const store =
+    env.DB && env.ENCRYPTION_MASTER_KEY
+      ? new D1TenantStore(env.DB, env.ENCRYPTION_MASTER_KEY)
+      : null;
+  const channel = await resolveChannelAdapter(
+    env,
+    store,
+    input.tenantId,
+    "slack",
+  );
+  const aiGateway = await createAiGatewayForTenant({
+    env,
+    tenantId: input.tenantId,
+    store,
+    toolRegistry: DEFAULT_TOOL_REGISTRY,
+    targets: [input.target.registry],
+  });
+  for (const finding of input.findings) {
+    await handleDetectedFinding(
+      {
+        tenantId: input.tenantId,
+        target: input.target,
+        finding,
+      },
+      {
+        incidentSession: env.INCIDENT_SESSION,
+        channel,
+        aiGateway,
+        workflow: env.REMEDIATION_WORKFLOW,
+      },
+    );
+  }
 }
 
 async function handleWebhookRoute(
@@ -115,7 +158,10 @@ export default {
     ctx: ExecutionContext,
   ): Promise<void> {
     ctx.waitUntil(
-      runScheduledDetection(env, { configLoader: ISOLATE_CONFIG_LOADER }),
+      runScheduledDetection(env, {
+        configLoader: ISOLATE_CONFIG_LOADER,
+        onFindings: (input) => handleScheduledFindings(env, input),
+      }),
     );
   },
 } satisfies ExportedHandler<Env>;

@@ -240,6 +240,16 @@ class MemoryTenantStore implements TenantStore {
     return this.spend.get(`${tenantId}:${spendDate}`) ?? 0;
   }
 
+  async getGlobalAiDailySpend(spendDate: string): Promise<number> {
+    let total = 0;
+    for (const [key, value] of this.spend.entries()) {
+      if (key.endsWith(`:${spendDate}`)) {
+        total += value;
+      }
+    }
+    return total;
+  }
+
   async recordAiDailySpend(
     tenantId: string,
     spendDate: string,

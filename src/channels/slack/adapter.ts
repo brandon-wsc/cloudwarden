@@ -22,6 +22,12 @@ export interface SlackAdapterConfig {
   readonly botToken: string;
   readonly defaultChannelId: string;
   readonly allowedApproverIds: ReadonlySet<string>;
+  /**
+   * When true (multi-tenant D1 mode), defers approver allowlist checks to the
+   * tenant-scoped RemediationWorkflow so per-Tenant D1 approvers are not blocked
+   * by the global single-tenant ALLOWED_APPROVER_IDS env var.
+   */
+  readonly deferApproverCheck?: boolean;
   readonly dedupStore?: EventDedupStore;
   readonly fetchFn?: typeof fetch;
 }
@@ -294,6 +300,13 @@ export class SlackAdapter implements ChannelAdapter {
     return this.#finalizeInboundEvent(payload, new Date(nowMs).toISOString());
   }
 
+  #isDecisionUnauthorized(event: ChannelInboundEvent): boolean {
+    if (event.kind !== "proposal_decision" || this.#config.deferApproverCheck) {
+      return false;
+    }
+    return !this.#config.allowedApproverIds.has(event.actor_id);
+  }
+
   #finalizeInboundEvent(
     payload: Record<string, unknown>,
     nowIso: string,
@@ -312,10 +325,7 @@ export class SlackAdapter implements ChannelAdapter {
     }
     this.#dedup.markSeen(event.event_id);
 
-    if (
-      event.kind === "proposal_decision" &&
-      !this.#config.allowedApproverIds.has(event.actor_id)
-    ) {
+    if (this.#isDecisionUnauthorized(event)) {
       return {
         ackResponse: jsonResponse({ error: "approver_not_allowed" }, 403),
       };

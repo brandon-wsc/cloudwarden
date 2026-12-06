@@ -1,7 +1,7 @@
 import { CloudflareTelemetryAdapter } from "../adapters/cloudflare-telemetry.js";
 import { GitHubAppClient } from "../adapters/github-app.js";
 import { parseTargetsRegistry } from "../domain/target-config.js";
-import type { Finding, TargetRegistryEntry } from "../domain/types.js";
+import type { Finding, Target, TargetRegistryEntry } from "../domain/types.js";
 import type { Env } from "../env.js";
 import type { CloudflareTelemetryPort, TimeWindow } from "../ports/cloudflare-telemetry.js";
 import type { GitHubAppPort } from "../ports/github.js";
@@ -35,6 +35,11 @@ export interface CronRunnerDeps {
     installationId: string,
     env: Env,
   ) => GitHubAppPort | null;
+  readonly onFindings?: (input: {
+    readonly tenantId: string;
+    readonly target: Target;
+    readonly findings: readonly Finding[];
+  }) => Promise<void>;
   readonly nowMs?: () => number;
 }
 
@@ -60,6 +65,24 @@ function defaultCreateGitHubPort(
   });
 }
 
+async function notifyFindings(
+  input: {
+    readonly tenantId: string;
+    readonly target: TargetRegistryEntry;
+    readonly onFindings?: CronRunnerDeps["onFindings"];
+  },
+  config: Target["config"],
+  findings: readonly Finding[],
+): Promise<void> {
+  if (findings.length > 0 && input.onFindings) {
+    await input.onFindings({
+      tenantId: input.tenantId,
+      target: { registry: input.target, config },
+      findings,
+    });
+  }
+}
+
 async function evaluateSingleTarget(input: {
   readonly tenantId: string;
   readonly target: TargetRegistryEntry;
@@ -67,6 +90,7 @@ async function evaluateSingleTarget(input: {
   readonly github: GitHubAppPort | null;
   readonly configLoader: PullOnlyTargetConfigLoader;
   readonly createTelemetryPort: (token: string) => CloudflareTelemetryPort;
+  readonly onFindings?: CronRunnerDeps["onFindings"];
   readonly window: TimeWindow;
 }): Promise<TargetRunSummary> {
   if (!input.cfToken) {
@@ -98,6 +122,7 @@ async function evaluateSingleTarget(input: {
       snapshot,
       detectedAtIso: input.window.untilIso,
     });
+    await notifyFindings(input, loaded.config, findings);
     return {
       tenant_id: input.tenantId,
       target_id: input.target.target_id,
@@ -126,17 +151,20 @@ async function resolveTenantGitHubPort(
   return ghConn ? createGitHubPort(ghConn.external_id, env) : null;
 }
 
+type ResolvedCronDeps = Required<
+  Pick<
+    CronRunnerDeps,
+    "configLoader" | "createTelemetryPort" | "createGitHubPort"
+  >
+> &
+  Pick<CronRunnerDeps, "onFindings">;
+
 async function evaluateTenantTarget(
   store: TenantStore,
   tenantId: string,
   target: TargetRegistryEntry,
   github: GitHubAppPort | null,
-  deps: Required<
-    Pick<
-      CronRunnerDeps,
-      "configLoader" | "createTelemetryPort" | "createGitHubPort"
-    >
-  >,
+  deps: ResolvedCronDeps,
   window: TimeWindow,
 ): Promise<TargetRunSummary> {
   let cfToken: string | null;
@@ -161,6 +189,7 @@ async function evaluateTenantTarget(
     github,
     configLoader: deps.configLoader,
     createTelemetryPort: deps.createTelemetryPort,
+    onFindings: deps.onFindings,
     window,
   });
 }
@@ -169,12 +198,7 @@ async function runTenantTargets(
   store: TenantStore,
   tenantId: string,
   env: Env,
-  deps: Required<
-    Pick<
-      CronRunnerDeps,
-      "configLoader" | "createTelemetryPort" | "createGitHubPort"
-    >
-  >,
+  deps: ResolvedCronDeps,
   window: TimeWindow,
 ): Promise<readonly TargetRunSummary[]> {
   let targets: readonly TargetRegistryEntry[];
@@ -206,12 +230,7 @@ async function runTenantTargets(
 async function runMultiTenantBatch(
   store: TenantStore,
   env: Env,
-  deps: Required<
-    Pick<
-      CronRunnerDeps,
-      "configLoader" | "createTelemetryPort" | "createGitHubPort"
-    >
-  >,
+  deps: ResolvedCronDeps,
   window: TimeWindow,
 ): Promise<readonly TargetRunSummary[]> {
   const tenants = await store.listTenants();
@@ -231,12 +250,7 @@ async function runMultiTenantBatch(
 
 async function runSingleTenantFallback(
   env: Env,
-  deps: Required<
-    Pick<
-      CronRunnerDeps,
-      "configLoader" | "createTelemetryPort" | "createGitHubPort"
-    >
-  >,
+  deps: ResolvedCronDeps,
   window: TimeWindow,
 ): Promise<readonly TargetRunSummary[]> {
   const targets = parseTargetsRegistry(env.TARGETS_REGISTRY_JSON);
@@ -253,6 +267,7 @@ async function runSingleTenantFallback(
         github,
         configLoader: deps.configLoader,
         createTelemetryPort: deps.createTelemetryPort,
+        onFindings: deps.onFindings,
         window,
       }),
     );
@@ -270,13 +285,14 @@ function resolveStore(env: Env, deps: CronRunnerDeps): TenantStore | null {
   return new D1TenantStore(env.DB, env.ENCRYPTION_MASTER_KEY);
 }
 
-function resolveRunnerDeps(deps: CronRunnerDeps) {
+function resolveRunnerDeps(deps: CronRunnerDeps): ResolvedCronDeps {
   return {
     configLoader: deps.configLoader ?? new PullOnlyTargetConfigLoader(),
     createTelemetryPort:
       deps.createTelemetryPort ??
       ((token: string) => new CloudflareTelemetryAdapter(token)),
     createGitHubPort: deps.createGitHubPort ?? defaultCreateGitHubPort,
+    ...(deps.onFindings ? { onFindings: deps.onFindings } : {}),
   };
 }
 
