@@ -5,13 +5,19 @@ import {
 } from "./channels/slack/adapter.js";
 import {
   MemoryEventDedupStore,
-  type ChannelInboundEvent,
 } from "./channels/types.js";
 import { runScheduledDetection } from "./detection/cron-runner.js";
 import { parseTargetsRegistry } from "./domain/target-config.js";
+import type { Finding, Target } from "./domain/types.js";
 import type { Env } from "./env.js";
 import { handleMcpRequest } from "./mcp/handler.js";
 import { handleOnboardingRequest } from "./onboarding/routes.js";
+import {
+  createAiGatewayForTenant,
+  dispatchInboundEvent,
+  handleDetectedFinding,
+} from "./runtime/incident-router.js";
+import { D1TenantStore } from "./storage/d1-tenant-store.js";
 import { PullOnlyTargetConfigLoader } from "./telemetry/config-loader.js";
 import { createDefaultToolRegistry } from "./tools/registry.js";
 
@@ -38,12 +44,41 @@ function buildChannelRegistry(env: Env): ChannelRegistry {
   return registry;
 }
 
-async function dispatchInboundEvent(
-  event: ChannelInboundEvent,
-  _env: Env,
+async function handleScheduledFindings(
+  env: Env,
+  input: {
+    readonly tenantId: string;
+    readonly target: Target;
+    readonly findings: readonly Finding[];
+  },
 ): Promise<void> {
-  // Wired to IncidentSession DO & RemediationWorkflow in PR 3.
-  void event;
+  const store =
+    env.DB && env.ENCRYPTION_MASTER_KEY
+      ? new D1TenantStore(env.DB, env.ENCRYPTION_MASTER_KEY)
+      : null;
+  const channel = buildChannelRegistry(env).get("slack") ?? null;
+  const aiGateway = await createAiGatewayForTenant({
+    env,
+    tenantId: input.tenantId,
+    store,
+    toolRegistry: DEFAULT_TOOL_REGISTRY,
+    targets: [input.target.registry],
+  });
+  for (const finding of input.findings) {
+    await handleDetectedFinding(
+      {
+        tenantId: input.tenantId,
+        target: input.target,
+        finding,
+      },
+      {
+        incidentSession: env.INCIDENT_SESSION,
+        channel,
+        aiGateway,
+        workflow: env.REMEDIATION_WORKFLOW,
+      },
+    );
+  }
 }
 
 async function handleWebhookRoute(
@@ -115,7 +150,10 @@ export default {
     ctx: ExecutionContext,
   ): Promise<void> {
     ctx.waitUntil(
-      runScheduledDetection(env, { configLoader: ISOLATE_CONFIG_LOADER }),
+      runScheduledDetection(env, {
+        configLoader: ISOLATE_CONFIG_LOADER,
+        onFindings: (input) => handleScheduledFindings(env, input),
+      }),
     );
   },
 } satisfies ExportedHandler<Env>;

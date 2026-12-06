@@ -115,6 +115,8 @@ export interface TenantStore {
 
   getAiDailySpend(tenantId: string, spendDate: string): Promise<number>;
 
+  getGlobalAiDailySpend(spendDate: string): Promise<number>;
+
   recordAiDailySpend(
     tenantId: string,
     spendDate: string,

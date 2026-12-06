@@ -454,6 +454,18 @@ export class D1TenantStore implements TenantStore {
     return row?.usd_spent ?? 0;
   }
 
+  async getGlobalAiDailySpend(spendDate: string): Promise<number> {
+    const row = await this.#db
+      .prepare(
+        `SELECT COALESCE(SUM(usd_spent), 0) AS total_usd
+         FROM ai_daily_spend
+         WHERE spend_date = ?`,
+      )
+      .bind(spendDate)
+      .first<{ readonly total_usd: number }>();
+    return row?.total_usd ?? 0;
+  }
+
   async recordAiDailySpend(
     tenantId: string,
     spendDate: string,
