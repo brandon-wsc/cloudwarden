@@ -123,7 +123,7 @@ export async function handleMcpRequest(
   request: Request,
   accessConfig: AccessGuardConfig,
   registry: ToolRegistry,
-  context: ToolContext,
+  context: ToolContext | (() => ToolContext),
 ): Promise<Response> {
   const auth = await verifyCloudflareAccess(request, accessConfig);
   if (!auth.ok) {
@@ -133,7 +133,9 @@ export async function handleMcpRequest(
     return jsonRpcError(null, -32600, "Only POST is supported on /mcp", 405);
   }
   const parsed = await parseJsonRpcBody(request);
-  return parsed.ok
-    ? dispatchRpcMethod(parsed.rpc, registry, context)
-    : parsed.response;
+  if (!parsed.ok) {
+    return parsed.response;
+  }
+  const resolvedContext = typeof context === "function" ? context() : context;
+  return dispatchRpcMethod(parsed.rpc, registry, resolvedContext);
 }

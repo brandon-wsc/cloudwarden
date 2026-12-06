@@ -1,7 +1,19 @@
 import type { RemediationActionKind } from "./types.js";
 
 function normalizePath(input: string): string {
-  return input.replaceAll("\\", "/").replace(/^\.\//, "").replace(/^\/+/, "");
+  const parts = input.replaceAll("\\", "/").split("/");
+  const resolved: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") {
+      continue;
+    }
+    if (part === "..") {
+      resolved.pop();
+    } else {
+      resolved.push(part);
+    }
+  }
+  return resolved.join("/");
 }
 
 function escapeRegexChar(ch: string): string {

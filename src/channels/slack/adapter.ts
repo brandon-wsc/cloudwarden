@@ -224,6 +224,20 @@ function extractSlackAuthHeaders(
   return { timestamp, signature };
 }
 
+function buildSlackMessageBody(
+  channel: string,
+  text: string,
+  threadTs?: string,
+  blocks?: readonly Record<string, unknown>[],
+): string {
+  return JSON.stringify({
+    channel,
+    text,
+    ...(threadTs ? { thread_ts: threadTs } : {}),
+    ...(blocks ? { blocks } : {}),
+  });
+}
+
 export class SlackAdapter implements ChannelAdapter {
   readonly channelKind = "slack" as const;
   readonly #config: SlackAdapterConfig;
@@ -342,7 +356,34 @@ export class SlackAdapter implements ChannelAdapter {
       `Root cause: ${proposal.root_cause}`,
       `Impact: ${proposal.estimated_impact}`,
     ].join("\n");
-    await this.#postSlackMessage(threadRef.channel_id, text, threadRef.thread_id);
+    const blocks = [
+      { type: "section", text: { type: "mrkdwn", text } },
+      {
+        type: "actions",
+        elements: [
+          {
+            type: "button",
+            style: "primary",
+            text: { type: "plain_text", text: "Approve" },
+            action_id: "cloudwarden_approve",
+            value: proposal.proposal_id,
+          },
+          {
+            type: "button",
+            style: "danger",
+            text: { type: "plain_text", text: "Dismiss" },
+            action_id: "cloudwarden_dismiss",
+            value: proposal.proposal_id,
+          },
+        ],
+      },
+    ];
+    await this.#postSlackMessage(
+      threadRef.channel_id,
+      text,
+      threadRef.thread_id,
+      blocks,
+    );
   }
 
   async postMessage(threadRef: ChannelThreadRef, text: string): Promise<void> {
@@ -353,6 +394,7 @@ export class SlackAdapter implements ChannelAdapter {
     channel: string,
     text: string,
     threadTs?: string,
+    blocks?: readonly Record<string, unknown>[],
   ): Promise<string> {
     const response = await this.#fetch(
       "https://slack.com/api/chat.postMessage",
@@ -362,11 +404,7 @@ export class SlackAdapter implements ChannelAdapter {
           authorization: `Bearer ${this.#config.botToken}`,
           "content-type": "application/json; charset=utf-8",
         },
-        body: JSON.stringify({
-          channel,
-          text,
-          ...(threadTs ? { thread_ts: threadTs } : {}),
-        }),
+        body: buildSlackMessageBody(channel, text, threadTs, blocks),
       },
     );
     const data = (await response.json()) as {
@@ -375,7 +413,9 @@ export class SlackAdapter implements ChannelAdapter {
       error?: string;
     };
     if (!response.ok || !data.ok || !data.ts) {
-      throw new Error(`Slack chat.postMessage failed: ${data.error ?? response.status}`);
+      throw new Error(
+        `Slack chat.postMessage failed: ${data.error ?? response.status}`,
+      );
     }
     return data.ts;
   }

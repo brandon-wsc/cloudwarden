@@ -29,6 +29,18 @@ describe("resolveRemediationAction (ADR 0001 Protected Paths)", () => {
       "migrations/0002_add_index.sql",
     ]);
   });
+
+  it("canonicalizes .. and . segments so traversal cannot bypass protected_paths", () => {
+    const decision = resolveRemediationAction(
+      ["src/../wrangler.jsonc", "migrations/./0003.sql"],
+      protectedPaths,
+    );
+    expect(decision.action_kind).toBe("issue");
+    expect(decision.matched_protected_paths).toEqual([
+      "src/../wrangler.jsonc",
+      "migrations/./0003.sql",
+    ]);
+  });
 });
 
 describe("Rate Card (ADR 0003)", () => {

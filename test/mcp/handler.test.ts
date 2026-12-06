@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { AccessTokenVerifier } from "../../src/mcp/access-guard.js";
+import {
+  CloudflareAccessJwksVerifier,
+  type AccessTokenVerifier,
+} from "../../src/mcp/access-guard.js";
 import { handleMcpRequest } from "../../src/mcp/handler.js";
 import { createDefaultToolRegistry } from "../../src/tools/registry.js";
 
@@ -113,5 +116,79 @@ describe("Stateless /mcp surface (ADR 0002)", () => {
     expect(callRes.status).toBe(200);
     expect(rawText).toContain("cardex");
     expect(rawText).not.toContain("secret-account-id-do-not-expose");
+  });
+});
+
+function toBase64Url(bytes: Uint8Array): string {
+  return Buffer.from(bytes)
+    .toString("base64")
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+}
+
+describe("CloudflareAccessJwksVerifier (RS256)", () => {
+  it("verifies a valid RS256 JWT and rejects wrong audience or tampered signature", async () => {
+    const pair = await crypto.subtle.generateKey(
+      {
+        name: "RSASSA-PKCS1-v1_5",
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: "SHA-256",
+      },
+      true,
+      ["sign", "verify"],
+    );
+    if (!("publicKey" in pair)) {
+      throw new Error("Expected CryptoKeyPair");
+    }
+    const publicJwk = {
+      ...(await crypto.subtle.exportKey("jwk", pair.publicKey)),
+      kid: "key-1",
+    };
+
+    const header = toBase64Url(
+      new TextEncoder().encode(JSON.stringify({ alg: "RS256", kid: "key-1" })),
+    );
+    const payload = toBase64Url(
+      new TextEncoder().encode(
+        JSON.stringify({
+          iss: "https://team.cloudflareaccess.com",
+          aud: ["aud-1"],
+          sub: "sub-1",
+          email: "brandon@example.com",
+          exp: Math.floor(Date.now() / 1000) + 600,
+        }),
+      ),
+    );
+    const sig = new Uint8Array(
+      await crypto.subtle.sign(
+        "RSASSA-PKCS1-v1_5",
+        pair.privateKey,
+        new TextEncoder().encode(`${header}.${payload}`),
+      ),
+    );
+    const jwt = `${header}.${payload}.${toBase64Url(sig)}`;
+
+    const fakeFetch: typeof fetch = async () =>
+      Response.json({ keys: [publicJwk] });
+    const verifier = new CloudflareAccessJwksVerifier(fakeFetch);
+
+    const ok = await verifier.verify(jwt, "team.cloudflareaccess.com", "aud-1");
+    expect(ok).toEqual({ email: "brandon@example.com", subject: "sub-1" });
+
+    const wrongAud = await verifier.verify(
+      jwt,
+      "team.cloudflareaccess.com",
+      "wrong-aud",
+    );
+    expect(wrongAud).toBeNull();
+
+    const tampered = await verifier.verify(
+      `${header}.${payload}.AAAA`,
+      "team.cloudflareaccess.com",
+      "aud-1",
+    );
+    expect(tampered).toBeNull();
   });
 });

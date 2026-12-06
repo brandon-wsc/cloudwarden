@@ -3,7 +3,10 @@ import {
   parseAllowedApproverIds,
   SlackAdapter,
 } from "./channels/slack/adapter.js";
-import type { ChannelInboundEvent } from "./channels/types.js";
+import {
+  MemoryEventDedupStore,
+  type ChannelInboundEvent,
+} from "./channels/types.js";
 import { parseTargetsRegistry } from "./domain/target-config.js";
 import type { Env } from "./env.js";
 import { handleMcpRequest } from "./mcp/handler.js";
@@ -11,6 +14,9 @@ import { createDefaultToolRegistry } from "./tools/registry.js";
 
 export { IncidentSession } from "./runtime/incident-session.js";
 export { RemediationWorkflow } from "./runtime/remediation-workflow.js";
+
+const DEFAULT_TOOL_REGISTRY = createDefaultToolRegistry();
+const ISOLATE_DEDUP_STORE = new MemoryEventDedupStore();
 
 function buildChannelRegistry(env: Env): ChannelRegistry {
   const registry = new ChannelRegistry();
@@ -21,6 +27,7 @@ function buildChannelRegistry(env: Env): ChannelRegistry {
         botToken: env.SLACK_BOT_TOKEN ?? "",
         defaultChannelId: env.SLACK_DEFAULT_CHANNEL_ID ?? "",
         allowedApproverIds: parseAllowedApproverIds(env.ALLOWED_APPROVER_IDS),
+        dedupStore: ISOLATE_DEDUP_STORE,
       }),
     );
   }
@@ -79,15 +86,14 @@ export default {
     }
 
     if (pathname === "/mcp") {
-      const targets = parseTargetsRegistry(env.TARGETS_REGISTRY_JSON);
       return handleMcpRequest(
         request,
         {
           teamDomain: env.CF_ACCESS_TEAM_DOMAIN,
           audience: env.CF_ACCESS_AUD,
         },
-        createDefaultToolRegistry(),
-        { targets },
+        DEFAULT_TOOL_REGISTRY,
+        () => ({ targets: parseTargetsRegistry(env.TARGETS_REGISTRY_JSON) }),
       );
     }
 

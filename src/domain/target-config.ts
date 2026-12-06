@@ -69,12 +69,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function findSecretLikeKeys(value: unknown, prefix = ""): string[] {
-  if (!isPlainObject(value)) {
-    return [];
-  }
+function findSecretKeysInObject(
+  record: Record<string, unknown>,
+  prefix: string,
+): string[] {
   const hits: string[] = [];
-  for (const [key, nested] of Object.entries(value)) {
+  for (const [key, nested] of Object.entries(record)) {
     const path = prefix ? `${prefix}.${key}` : key;
     if (SECRET_KEY_PATTERN.test(key)) {
       hits.push(path);
@@ -82,6 +82,15 @@ function findSecretLikeKeys(value: unknown, prefix = ""): string[] {
     hits.push(...findSecretLikeKeys(nested, path));
   }
   return hits;
+}
+
+function findSecretLikeKeys(value: unknown, prefix = ""): string[] {
+  if (Array.isArray(value)) {
+    return value.flatMap((item, index) =>
+      findSecretLikeKeys(item, `${prefix}[${index}]`),
+    );
+  }
+  return isPlainObject(value) ? findSecretKeysInObject(value, prefix) : [];
 }
 
 export function parseTargetConfig(raw: unknown): TargetConfigParseResult {

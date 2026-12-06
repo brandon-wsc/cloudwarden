@@ -13,6 +13,6 @@ Testing and verification rules for CloudWarden. All contributors and coding agen
 
 - **Protected paths downgrade** ([ADR 0001](adr/0001-gitops-only-remediation-and-two-step-hitl.md)): Proposals touching `protected_paths` downgrade to GitHub Issue and never open a Draft PR.
 - **Slack webhook security** ([ADR 0002](adr/0002-chatops-channel-adapter-and-mcp-surface.md)): Invalid HMAC signature, stale timestamp (>5 min), duplicate retry, and non-allowlisted `ALLOWED_APPROVER_IDS` are rejected.
-- **Fail-closed `/mcp`** ([ADR 0002](adr/0002-chatops-channel-adapter-and-mcp-surface.md)): Missing Access config or invalid/missing Cloudflare Access JWT fails closed (`401`/`403`).
+- **Fail-closed `/mcp`** ([ADR 0002](adr/0002-chatops-channel-adapter-and-mcp-surface.md)): Missing Access config (`503`) or invalid/missing Cloudflare Access JWT (`401`/`403`) fails closed.
 - **Pull-only Target Config fallback** ([ADR 0003](adr/0003-pull-only-target-config-and-versioned-rate-card.md)): Malformed `cloudwarden.json` falls back to last valid snapshot without blinding monitoring.
 - **AI Gateway circuit breaker** ([ADR 0004](adr/0004-deterministic-detection-and-ai-gateway-circuit-breaker.md)): Scheduled checks make zero LLM calls; hitting the daily USD cap degrades to deterministic Channel alerts.

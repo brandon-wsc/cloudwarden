@@ -43,17 +43,30 @@ describe("parseTargetConfig (cloudwarden.json)", () => {
     }
   });
 
-  it("rejects secret-like keys anywhere in cloudwarden.json (ADR 0003)", () => {
-    const result = parseTargetConfig({
+  it("rejects secret-like keys anywhere in cloudwarden.json including arrays (ADR 0003)", () => {
+    const topLevel = parseTargetConfig({
       schema_version: 1,
       target_id: "cardex",
       plan: "free",
       cloudflare_api_token: "cf_secret_123",
     });
 
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.errors[0]).toContain("Forbidden secret-like key");
+    expect(topLevel.ok).toBe(false);
+    if (!topLevel.ok) {
+      expect(topLevel.errors[0]).toContain("Forbidden secret-like key");
+    }
+
+    const nestedInArray = parseTargetConfig({
+      schema_version: 1,
+      target_id: "cardex",
+      plan: "paid",
+      telemetry: {
+        analytics_engine: [{ dataset: "cardex_usage", api_token: "leaked" }],
+      },
+    });
+    expect(nestedInArray.ok).toBe(false);
+    if (!nestedInArray.ok) {
+      expect(nestedInArray.errors[0]).toContain("Forbidden secret-like key");
     }
   });
 
