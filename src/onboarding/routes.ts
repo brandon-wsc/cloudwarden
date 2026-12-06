@@ -79,6 +79,16 @@ function baseUrlNotConfiguredResponse(): Response {
   );
 }
 
+function redirectClearingSession(request: Request, env: Env): Response {
+  const baseUrl = resolveBaseUrl(request, env);
+  if (!baseUrl) {
+    return baseUrlNotConfiguredResponse();
+  }
+  return redirect("/login", {
+    "set-cookie": buildClearSessionCookieHeader(isHttpsUrl(baseUrl)),
+  });
+}
+
 function isHttpsUrl(url: string): boolean {
   return url.startsWith("https://");
 }
@@ -429,10 +439,7 @@ async function handleLogout(
     return check.response;
   }
   await check.auth.store.incrementSessionVersion(check.auth.session.tenant_id);
-  const baseUrl = resolveBaseUrl(request, env) ?? request.url;
-  return redirect("/login", {
-    "set-cookie": buildClearSessionCookieHeader(isHttpsUrl(baseUrl)),
-  });
+  return redirectClearingSession(request, env);
 }
 
 async function handleGithubAppStart(
@@ -927,10 +934,7 @@ async function handleAppDashboard(
   const { auth } = authResult;
   const tenant = await auth.store.getTenant(auth.session.tenant_id);
   if (!tenant) {
-    const baseUrl = resolveBaseUrl(request, env) ?? request.url;
-    return redirect("/login", {
-      "set-cookie": buildClearSessionCookieHeader(isHttpsUrl(baseUrl)),
-    });
+    return redirectClearingSession(request, env);
   }
   const [connections, targets, approvers, csrfToken] = await Promise.all([
     auth.store.listConnections(tenant.tenant_id),

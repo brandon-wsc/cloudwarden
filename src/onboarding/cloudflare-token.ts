@@ -302,10 +302,6 @@ async function fetchAndValidatePolicies(
   return { ok: true, permissionNames: checked.permissionNames };
 }
 
-/**
- * Verifies a Cloudflare API Token (user-owned or account-owned) is active,
- * strictly within the read-only allowlist, and can read the target account (ADR 0005).
- */
 export async function verifyReadOnlyCloudflareToken(
   token: string,
   accountId: string,

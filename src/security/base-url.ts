@@ -26,11 +26,6 @@ function isHostedMode(env: Env): boolean {
   return Boolean(env.DB || env.ENCRYPTION_MASTER_KEY);
 }
 
-/**
- * Resolves the canonical public base URL.
- * Hosted deployments fail closed (null -> 503) when APP_BASE_URL is unset,
- * avoiding untrusted Host-header fallback for redirect_uri and Secure cookies.
- */
 export function resolveBaseUrl(request: Request, env: Env): string | null {
   if (env.APP_BASE_URL) {
     return parseValidOrigin(env.APP_BASE_URL);

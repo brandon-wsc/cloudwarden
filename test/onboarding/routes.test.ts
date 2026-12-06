@@ -405,7 +405,6 @@ describe("Onboarding routes & Lite Web UI", () => {
     const stateCookiePair = stateSetCookie.split(";")[0]!;
     expect(stateCookiePair).toContain("cw_oauth_state=");
 
-    // Missing cookie fails closed with 400
     const missingCookieRes = await handleOnboardingRequest(
       new Request(
         `https://cloudwarden.example.com/auth/github/callback?code=abc&state=${state}`,
@@ -432,7 +431,6 @@ describe("Onboarding routes & Lite Web UI", () => {
     expect(cookie).toContain("Secure");
     expect(cookie).toContain("cw_oauth_state=; HttpOnly; SameSite=Lax; Path=/auth/github/callback; Max-Age=0");
 
-    // Expired state cookie fails closed with 400
     const expiredRes = await handleOnboardingRequest(callbackReq, env, {
       store,
       oauthClient,
@@ -780,6 +778,51 @@ describe("Onboarding routes & Lite Web UI", () => {
 
     const reusedRes = await handleOnboardingRequest(
       new Request("https://cloudwarden.example.com/app", {
+        headers: { cookie: cookieHeader },
+      }),
+      env,
+      { store, nowSeconds: () => 1000 },
+    );
+    expect(reusedRes?.status).toBe(302);
+    expect(reusedRes?.headers.get("location")).toBe("/login");
+  });
+
+  it("does not clear the session cookie from the request host when APP_BASE_URL is unset", async () => {
+    const store = new MemoryTenantStore();
+    const tenant = await store.upsertTenantByGithubOwner({
+      github_user_id: "89",
+      github_login: "logout-host",
+    });
+    const env = makeEnv({ APP_BASE_URL: undefined });
+    const token = await createSessionToken(
+      {
+        tenant_id: tenant.tenant_id,
+        github_user_id: "89",
+        github_login: "logout-host",
+        sv: 1,
+        exp: 999999,
+      },
+      SESSION_SECRET,
+    );
+    const csrf = await deriveCsrfToken(token, SESSION_SECRET);
+    const cookieHeader = `${SESSION_COOKIE_NAME}=${token}`;
+    const logoutForm = new FormData();
+    logoutForm.set("_csrf", csrf);
+
+    const logoutRes = await handleOnboardingRequest(
+      new Request("https://evil.example.com/auth/logout", {
+        method: "POST",
+        headers: { cookie: cookieHeader },
+        body: logoutForm,
+      }),
+      env,
+      { store, nowSeconds: () => 1000 },
+    );
+
+    expect(logoutRes?.status).toBe(503);
+    expect(logoutRes?.headers.get("set-cookie")).toBeNull();
+    const reusedRes = await handleOnboardingRequest(
+      new Request("https://evil.example.com/app", {
         headers: { cookie: cookieHeader },
       }),
       env,
