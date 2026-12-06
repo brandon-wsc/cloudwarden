@@ -122,31 +122,60 @@ function resolveBaseUrl(request: Request, env: Env): string {
   return (env.APP_BASE_URL ?? new URL(request.url).origin).replace(/\/+$/, "");
 }
 
+function isMultiTenantOAuthReady(env: Env): boolean {
+  return Boolean(
+    env.SESSION_SIGNING_SECRET &&
+      env.SESSION_SIGNING_SECRET.length >= 32 &&
+      env.DB &&
+      env.ENCRYPTION_MASTER_KEY,
+  );
+}
+
+async function resolveTenantMcpContext(
+  env: Env,
+  tenantId: string,
+): Promise<ToolContext> {
+  if (!env.DB || !env.ENCRYPTION_MASTER_KEY) {
+    return { tenantId, targets: [], aiBudget: null };
+  }
+  const store = new D1TenantStore(env.DB, env.ENCRYPTION_MASTER_KEY);
+  const [tenant, targets] = await Promise.all([
+    store.getTenant(tenantId),
+    store.listTargets(tenantId),
+  ]);
+  if (!tenant) {
+    return { tenantId, targets: [], aiBudget: null };
+  }
+  const guard = new AiBudgetGuard({
+    tenantId,
+    tenantCapUsd: tenant.ai_daily_budget_usd ?? DEFAULT_TENANT_AI_DAILY_BUDGET_USD,
+    globalCapUsd: parseBudgetUsd(
+      env.AI_DAILY_BUDGET_USD,
+      DEFAULT_GLOBAL_AI_DAILY_BUDGET_USD,
+    ),
+    spendStore: new TenantStoreAiSpendAdapter(store),
+  });
+  const evalResult = await guard.evaluate();
+  return {
+    tenantId,
+    targets,
+    aiBudget: {
+      date_utc: evalResult.date_utc,
+      spent_usd: evalResult.spent_usd,
+      cap_usd: evalResult.cap_usd,
+      tripped: evalResult.tripped,
+    },
+  };
+}
+
 async function resolveMcpToolContext(
   env: Env,
   auth: McpAuthContext,
 ): Promise<ToolContext> {
-  if (auth.tenantId && env.DB && env.ENCRYPTION_MASTER_KEY) {
-    const store = new D1TenantStore(env.DB, env.ENCRYPTION_MASTER_KEY);
-    const [tenant, targets] = await Promise.all([
-      store.getTenant(auth.tenantId),
-      store.listTargets(auth.tenantId),
-    ]);
-    const guard = new AiBudgetGuard({
-      tenantId: auth.tenantId,
-      tenantCapUsd:
-        tenant?.ai_daily_budget_usd ?? DEFAULT_TENANT_AI_DAILY_BUDGET_USD,
-      globalCapUsd: parseBudgetUsd(
-        env.AI_DAILY_BUDGET_USD,
-        DEFAULT_GLOBAL_AI_DAILY_BUDGET_USD,
-      ),
-      spendStore: new TenantStoreAiSpendAdapter(store),
-    });
-    return {
-      tenantId: auth.tenantId,
-      targets,
-      aiBudget: await guard.evaluate(),
-    };
+  if (auth.mode === "oauth") {
+    return auth.tenantId
+      ? resolveTenantMcpContext(env, auth.tenantId)
+      : { tenantId: "", targets: [], aiBudget: null };
   }
   return { targets: parseTargetsRegistry(env.TARGETS_REGISTRY_JSON) };
 }
@@ -157,12 +186,18 @@ async function handleMcpAndOAuthRoutes(
   env: Env,
 ): Promise<Response | null> {
   const baseUrl = resolveBaseUrl(request, env);
+  const oauthReady = isMultiTenantOAuthReady(env);
+  const oauthGuard = oauthReady
+    ? {
+        signingSecret: env.SESSION_SIGNING_SECRET!,
+        resourceMetadataUrl: `${baseUrl}/.well-known/oauth-protected-resource`,
+      }
+    : undefined;
+
   const oauthResponse = await handleMcpOAuthRequest(request, {
     baseUrl,
-    ...(env.SESSION_SIGNING_SECRET
-      ? { signingSecret: env.SESSION_SIGNING_SECRET }
-      : {}),
-    codeStore: env.DB ? new D1McpOAuthCodeStore(env.DB) : null,
+    ...(oauthGuard ? { signingSecret: oauthGuard.signingSecret } : {}),
+    codeStore: oauthReady ? new D1McpOAuthCodeStore(env.DB!) : null,
   });
   if (oauthResponse) {
     return oauthResponse;
@@ -178,12 +213,7 @@ async function handleMcpAndOAuthRoutes(
     },
     DEFAULT_TOOL_REGISTRY,
     (auth) => resolveMcpToolContext(env, auth),
-    {
-      ...(env.SESSION_SIGNING_SECRET
-        ? { signingSecret: env.SESSION_SIGNING_SECRET }
-        : {}),
-      resourceMetadataUrl: `${baseUrl}/.well-known/oauth-protected-resource`,
-    },
+    oauthGuard,
   );
 }
 

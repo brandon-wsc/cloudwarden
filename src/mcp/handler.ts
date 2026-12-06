@@ -170,7 +170,7 @@ async function tryAuthenticateOAuth(
     oauthConfig.signingSecret,
     oauthConfig.nowSeconds ? oauthConfig.nowSeconds() : undefined,
   );
-  if (!verified) {
+  if (!verified || !verified.scope.split(" ").includes("mcp:read")) {
     return { ok: false, status: 401, error: "invalid_oauth_token" };
   }
   return {
@@ -205,13 +205,19 @@ function hasAccessConfig(config: AccessGuardConfig): boolean {
   return Boolean(config.teamDomain && config.audience);
 }
 
+function hasUsableOAuthSecret(
+  config: McpOAuthGuardConfig | undefined,
+): boolean {
+  return Boolean(config?.signingSecret && config.signingSecret.length >= 32);
+}
+
 async function authenticateMcpRequest(
   request: Request,
   accessConfig: AccessGuardConfig,
   oauthConfig?: McpOAuthGuardConfig,
 ): Promise<AuthOutcome> {
   const bearer = extractBearerToken(request);
-  const hasOAuth = Boolean(oauthConfig?.signingSecret);
+  const hasOAuth = hasUsableOAuthSecret(oauthConfig);
   if (bearer && hasOAuth) {
     return tryAuthenticateOAuth(bearer, oauthConfig!);
   }

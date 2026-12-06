@@ -222,20 +222,22 @@ export async function verifyMcpAccessToken(
   }
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function hasForbiddenUrlParts(url: URL): boolean {
+  return url.hash !== "" || url.username !== "" || url.password !== "";
+}
+
 export function isAllowedOAuthRedirectUri(raw: string): boolean {
   try {
     const url = new URL(raw);
+    if (hasForbiddenUrlParts(url)) {
+      return false;
+    }
     if (url.protocol === "https:") {
       return true;
     }
-    if (url.protocol === "http:") {
-      return (
-        url.hostname === "localhost" ||
-        url.hostname === "127.0.0.1" ||
-        url.hostname === "[::1]"
-      );
-    }
-    return false;
+    return url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
   } catch {
     return false;
   }
@@ -350,6 +352,7 @@ async function parseTokenBody(
 async function readAuthenticatedSession(
   request: Request,
   signingSecret: string,
+  nowSeconds: number,
 ): Promise<{
   readonly sessionCookie: string;
   readonly session: NonNullable<Awaited<ReturnType<typeof verifySessionToken>>>;
@@ -358,14 +361,18 @@ async function readAuthenticatedSession(
   if (!sessionCookie) {
     return null;
   }
-  const session = await verifySessionToken(sessionCookie, signingSecret);
+  const session = await verifySessionToken(
+    sessionCookie,
+    signingSecret,
+    nowSeconds,
+  );
   return session ? { sessionCookie, session } : null;
 }
 
 function requireOAuthConfig(
   config: McpOAuthRouteConfig,
 ): { readonly signingSecret: string; readonly codeStore: McpOAuthCodeStore } | null {
-  if (!config.signingSecret || !config.codeStore) {
+  if (!hasUsableSecret(config.signingSecret) || !config.codeStore) {
     return null;
   }
   return { signingSecret: config.signingSecret, codeStore: config.codeStore };
@@ -390,7 +397,11 @@ async function handleAuthorizeGet(
     );
   }
 
-  const auth = await readAuthenticatedSession(request, ready.signingSecret);
+  const auth = await readAuthenticatedSession(
+    request,
+    ready.signingSecret,
+    getNowSeconds(config),
+  );
   if (!auth) {
     const next = encodeURIComponent(`${url.pathname}${url.search}`);
     return Response.redirect(
@@ -414,6 +425,11 @@ async function handleAuthorizeGet(
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
+      "x-frame-options": "DENY",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "content-security-policy":
+        "default-src 'none'; base-uri 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
     },
   });
 }
@@ -492,7 +508,11 @@ async function handleAuthorizePost(
   if (!ready) {
     return Response.json({ error: "oauth_not_configured" }, { status: 503 });
   }
-  const auth = await readAuthenticatedSession(request, ready.signingSecret);
+  const auth = await readAuthenticatedSession(
+    request,
+    ready.signingSecret,
+    getNowSeconds(config),
+  );
   if (!auth) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }

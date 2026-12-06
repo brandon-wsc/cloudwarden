@@ -79,6 +79,14 @@ describe("MCP OAuth 2.1 PKCE & Discovery (ADR 0005)", () => {
     );
     expect(badRedirect?.status).toBe(400);
 
+    const fragmentRedirect = await handleMcpOAuthRequest(
+      new Request(
+        `${BASE_URL}/oauth/authorize?response_type=code&client_id=ide&redirect_uri=${encodeURIComponent("https://ide.example/cb#frag")}&code_challenge=${challenge}&code_challenge_method=S256`,
+      ),
+      config,
+    );
+    expect(fragmentRedirect?.status).toBe(400);
+
     const unauth = await handleMcpOAuthRequest(
       new Request(
         `${BASE_URL}/oauth/authorize?response_type=code&client_id=ide&redirect_uri=http://127.0.0.1:4321/cb&code_challenge=${challenge}&code_challenge_method=S256&state=xyz`,
@@ -113,6 +121,10 @@ describe("MCP OAuth 2.1 PKCE & Discovery (ADR 0005)", () => {
       config,
     );
     expect(consentRes?.status).toBe(200);
+    expect(consentRes?.headers.get("x-frame-options")).toBe("DENY");
+    expect(consentRes?.headers.get("content-security-policy")).toContain(
+      "frame-ancestors 'none'",
+    );
     expect(await consentRes?.text()).toContain("ten_alpha");
 
     // 2. Reject POST without valid CSRF
@@ -290,11 +302,19 @@ describe("MCP OAuth 2.1 PKCE & Discovery (ADR 0005)", () => {
       (auth) => ({
         tenantId: auth.tenantId ?? undefined,
         targets: [],
+        // Include extra global fields to verify get_ai_budget_status strips cross-tenant totals
         aiBudget: {
           date_utc: "2026-12-06",
           spent_usd: 0.4,
           cap_usd: 2.0,
           tripped: false,
+          global_spent_usd: 99.9,
+          global_cap_usd: 100.0,
+        } as unknown as {
+          date_utc: string;
+          spent_usd: number;
+          cap_usd: number;
+          tripped: boolean;
         },
       }),
       oauthGuard,
@@ -303,9 +323,16 @@ describe("MCP OAuth 2.1 PKCE & Discovery (ADR 0005)", () => {
     const budgetJson = (await budgetCheck.json()) as {
       result: { content: { text: string }[] };
     };
-    expect(JSON.parse(budgetJson.result.content[0]!.text)).toMatchObject({
+    const parsedBudget = JSON.parse(budgetJson.result.content[0]!.text);
+    expect(parsedBudget).toEqual({
       configured: true,
-      budget: { spent_usd: 0.4, cap_usd: 2.0, tripped: false },
+      budget: {
+        date_utc: "2026-12-06",
+        spent_usd: 0.4,
+        cap_usd: 2.0,
+        tripped: false,
+      },
     });
+    expect(JSON.stringify(parsedBudget)).not.toContain("global_spent_usd");
   });
 });

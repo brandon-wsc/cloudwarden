@@ -133,9 +133,17 @@ export function createDefaultToolRegistry(): ToolRegistry {
       "Return the current Tenant AI Gateway daily USD spend and circuit-breaker cap status.",
     inputSchema: emptyInputSchema,
     async execute(_input, context) {
+      const budget = context.aiBudget
+        ? {
+            date_utc: context.aiBudget.date_utc,
+            spent_usd: context.aiBudget.spent_usd,
+            cap_usd: context.aiBudget.cap_usd,
+            tripped: context.aiBudget.tripped,
+          }
+        : null;
       return {
-        configured: Boolean(context.aiBudget),
-        budget: context.aiBudget ?? null,
+        configured: Boolean(budget),
+        budget,
       };
     },
   });
