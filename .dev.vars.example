@@ -1,0 +1,40 @@
+# Local Wrangler development secrets (copy to .dev.vars; never commit .dev.vars)
+
+# Multi-tenant encryption & session signing (ADR 0005)
+# Generate ENCRYPTION_MASTER_KEY: openssl rand -base64 32
+ENCRYPTION_MASTER_KEY="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+SESSION_SIGNING_SECRET="replace-with-at-least-32-chars-random-secret"
+APP_BASE_URL="http://127.0.0.1:8787"
+
+# GitHub OAuth & App onboarding (ADR 0005)
+GITHUB_OAUTH_CLIENT_ID=""
+GITHUB_OAUTH_CLIENT_SECRET=""
+GITHUB_APP_SLUG="cloudwarden"
+
+# Slack OAuth ("Add to Slack") & webhook adapter (ADR 0002 & 0005)
+SLACK_CLIENT_ID=""
+SLACK_CLIENT_SECRET=""
+SLACK_SIGNING_SECRET="replace-with-slack-signing-secret"
+SLACK_BOT_TOKEN="replace-with-slack-bot-token"
+SLACK_DEFAULT_CHANNEL_ID="replace-with-slack-channel-id"
+ALLOWED_APPROVER_IDS="U00000000"
+
+# Telegram one-click /start <nonce> bot (ADR 0005)
+TELEGRAM_BOT_USERNAME=""
+TELEGRAM_BOT_TOKEN=""
+
+# Single-tenant fallback target registry (keeps cloudflare_account_id out of public git)
+TARGETS_REGISTRY_JSON='[{"target_id":"cardex","github_repo":"brandon-wsc/cardex","default_branch":"main","cloudflare_account_id":"replace-with-cf-account-id"}]'
+
+# Cloudflare Access fail-closed guard for /mcp (ADR 0002)
+CF_ACCESS_TEAM_DOMAIN="replace-with-team.cloudflareaccess.com"
+CF_ACCESS_AUD="replace-with-access-aud"
+
+# External read-only / GitHub App / AI Gateway secrets
+CLOUDFLARE_API_TOKEN=""
+GITHUB_APP_ID=""
+GITHUB_APP_PRIVATE_KEY=""
+GITHUB_INSTALLATION_ID=""
+AI_GATEWAY_URL=""
+AI_GATEWAY_TOKEN=""
+AI_DAILY_BUDGET_USD="2.00"

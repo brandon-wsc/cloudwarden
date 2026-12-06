@@ -21,9 +21,32 @@ export type IncidentStatus =
 
 export type RemediationActionKind = "draft_pr" | "issue";
 
-export type ChannelKind = "slack" | "whatsapp" | (string & {});
+export type ChannelKind =
+  | "slack"
+  | "google_chat"
+  | "telegram"
+  | "whatsapp"
+  | (string & {});
 
-export type DedupKey = `${string}:${SignalKind}:${string}`;
+export type ConnectionProvider =
+  | "github"
+  | "slack"
+  | "google_chat"
+  | "telegram"
+  | "cloudflare";
+
+export type DedupKey = `${string}:${string}:${SignalKind}:${string}`;
+
+export interface Tenant {
+  readonly tenant_id: string;
+  readonly slug: string;
+  readonly display_name: string;
+  readonly owner_github_user_id: string;
+  readonly owner_github_login: string;
+  readonly ai_daily_budget_usd: number;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
 
 export interface ChannelThreadRef {
   readonly channel_kind: ChannelKind;
@@ -95,9 +118,10 @@ export interface Proposal {
 }
 
 export function buildDedupKey(
+  tenantId: string,
   targetId: string,
   signalKind: SignalKind,
   resource: string,
 ): DedupKey {
-  return `${targetId}:${signalKind}:${resource}`;
+  return `${tenantId}:${targetId}:${signalKind}:${resource}`;
 }
