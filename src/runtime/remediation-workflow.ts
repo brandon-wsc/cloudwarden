@@ -101,7 +101,7 @@ function resolveFallbackSlackAdapter(env: Env): ChannelAdapter | null {
   });
 }
 
-async function resolveChannelAdapter(
+export async function resolveChannelAdapter(
   env: Env,
   store: TenantStore | null,
   tenantId: string,
@@ -111,10 +111,8 @@ async function resolveChannelAdapter(
     return null;
   }
   if (store) {
-    const tenantAdapter = await resolveTenantSlackAdapter(env, store, tenantId);
-    if (tenantAdapter) {
-      return tenantAdapter;
-    }
+    // Multi-tenant isolation (ADR 0005): never fall back to global Slack credentials.
+    return resolveTenantSlackAdapter(env, store, tenantId);
   }
   return resolveFallbackSlackAdapter(env);
 }

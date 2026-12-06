@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildDedupKey, type Finding, type Proposal } from "../../src/domain/types.js";
 import {
   IncidentStateStore,
+  TenantOwnershipError,
   type SqlStorageLike,
 } from "../../src/runtime/incident-state.js";
 
@@ -223,5 +224,33 @@ describe("IncidentStateStore", () => {
     expect(reopened.deduplicated).toBe(false);
     expect(reopened.snapshot.incident.status).toBe("open");
     expect(reopened.snapshot.findings).toHaveLength(2);
+  });
+
+  it("rejects findings with mismatched tenant_id or dedup_key prefix", () => {
+    const sql = new FakeIncidentSqlStorage();
+    const store = new IncidentStateStore(sql, () => "2026-12-06T12:00:00.000Z");
+
+    expect(() =>
+      store.ingestFinding({
+        tenant_id: "ten_other",
+        finding: makeFinding("fnd_bad_prefix"),
+      }),
+    ).toThrow(TenantOwnershipError);
+
+    store.ingestFinding({
+      tenant_id: "ten_1",
+      finding: makeFinding("fnd_owner"),
+    });
+
+    const otherTenantFinding: Finding = {
+      ...makeFinding("fnd_cross"),
+      dedup_key: buildDedupKey("ten_2", "edge-api", "cost_budget", "account:acc-1"),
+    };
+    expect(() =>
+      store.ingestFinding({
+        tenant_id: "ten_2",
+        finding: otherTenantFinding,
+      }),
+    ).toThrow(TenantOwnershipError);
   });
 });

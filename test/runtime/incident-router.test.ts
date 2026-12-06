@@ -155,6 +155,28 @@ describe("incident-router", () => {
     expect(workflow.create).not.toHaveBeenCalled();
   });
 
+  it("skips when incident is awaiting_approval and degrades cleanly without workflow when AI is unconfigured", async () => {
+    const waiting = makeFakeDoNamespace({ status: "awaiting_approval" });
+    const workflow = { create: vi.fn() };
+    const skipped = await handleDetectedFinding(
+      { tenantId: "ten_1", target: makeTarget(), finding: makeFinding() },
+      { incidentSession: waiting.namespace, channel: null, aiGateway: null, workflow },
+    );
+    expect(skipped.dispatched).toBe(false);
+    expect(skipped.reason).toBe("awaiting_approval");
+    expect(workflow.create).not.toHaveBeenCalled();
+
+    const open = makeFakeDoNamespace({ status: "open" });
+    const degraded = await handleDetectedFinding(
+      { tenantId: "ten_1", target: makeTarget(), finding: makeFinding() },
+      { incidentSession: open.namespace, channel: null, aiGateway: null, workflow },
+    );
+    expect(degraded.dispatched).toBe(true);
+    expect(degraded.triage?.mode).toBe("deterministic_fallback");
+    expect(degraded.workflow_id).toBeUndefined();
+    expect(workflow.create).not.toHaveBeenCalled();
+  });
+
   it("routes proposal_decision inbound events to RemediationWorkflow.sendEvent", async () => {
     const sendEvent = vi.fn(async () => undefined);
     const result = await dispatchInboundEvent(

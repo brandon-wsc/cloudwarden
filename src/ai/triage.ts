@@ -72,6 +72,11 @@ function buildProposalFromAiContent(
     changedPaths,
     input.target.config.protected_paths,
   );
+  const hasPrDiffs = parsed.data.file_changes.some(
+    (change) => typeof change.diff === "string" && change.diff.length > 0,
+  );
+  const actionKind =
+    decision.action_kind === "issue" || !hasPrDiffs ? "issue" : "draft_pr";
   const proposalId =
     input.proposalId ?? `prop_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
 
@@ -79,7 +84,7 @@ function buildProposalFromAiContent(
     proposal_id: proposalId,
     incident_id: input.incidentId,
     target_id: input.target.registry.target_id,
-    action_kind: decision.action_kind,
+    action_kind: actionKind,
     matched_protected_paths: decision.matched_protected_paths,
     title: parsed.data.title,
     root_cause: parsed.data.root_cause,

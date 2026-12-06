@@ -115,6 +115,13 @@ const TERMINAL_STATUSES = new Set<IncidentStatus>([
   "resolved",
 ]);
 
+export class TenantOwnershipError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TenantOwnershipError";
+  }
+}
+
 function generateIncidentId(): string {
   return `inc_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
 }
@@ -204,9 +211,31 @@ export class IncidentStateStore {
     };
   }
 
+  #assertTenantOwnership(
+    tenantId: string,
+    dedupKey: string,
+    existing: IncidentMetaRow | null,
+  ): void {
+    if (!dedupKey.startsWith(`${tenantId}:`)) {
+      throw new TenantOwnershipError(
+        "Finding dedup_key must be prefixed with its tenant_id.",
+      );
+    }
+    if (existing && existing.tenant_id !== tenantId) {
+      throw new TenantOwnershipError(
+        "IncidentSession belongs to a different tenant.",
+      );
+    }
+  }
+
   ingestFinding(input: IngestFindingInput): IngestFindingResult {
     this.ensureSchema();
     const existing = this.#readMeta();
+    this.#assertTenantOwnership(
+      input.tenant_id,
+      input.finding.dedup_key,
+      existing,
+    );
     if (!existing) {
       return this.#createIncidentWithFinding(input);
     }

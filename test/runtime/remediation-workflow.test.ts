@@ -53,9 +53,13 @@ function makeParams(proposal: Proposal): RemediationWorkflowParams {
   };
 }
 
-function makeStep(eventOrError: HumanDecisionEvent | Error): WorkflowStepLike {
+function makeStep(
+  eventOrError: HumanDecisionEvent | Error,
+  recordedSteps?: string[],
+): WorkflowStepLike {
   return {
-    async do(_name, callback) {
+    async do(name, callback) {
+      recordedSteps?.push(name);
       return callback();
     },
     async waitForEvent() {
@@ -113,15 +117,19 @@ describe("executeRemediationWorkflow", () => {
     };
 
     const deps = makeDeps();
+    const steps: string[] = [];
     const result = await executeRemediationWorkflow(
       makeParams(proposal),
-      makeStep({
-        event_id: "evt_1",
-        proposal_id: "prop_pr_1",
-        actor_id: "U_ALLOW",
-        decision: "approve",
-        received_at: "2026-12-06T12:05:00.000Z",
-      }),
+      makeStep(
+        {
+          event_id: "evt_1",
+          proposal_id: "prop_pr_1",
+          actor_id: "U_ALLOW",
+          decision: "approve",
+          received_at: "2026-12-06T12:05:00.000Z",
+        },
+        steps,
+      ),
       {
         ...deps,
         isApproverAllowed: async (_t, _c, actor) => actor === "U_ALLOW",
@@ -136,6 +144,14 @@ describe("executeRemediationWorkflow", () => {
       github_number: 88,
       github_url: "https://github.com/acme/billing-api/pull/88",
     });
+    expect(steps).toEqual([
+      "post-proposal-and-attach",
+      "verify-human-decision",
+      "record-approved-decision",
+      "execute-github-write",
+      "complete-incident-session",
+      "notify-channel-result",
+    ]);
     expect(deps.github.createDraftPr).toHaveBeenCalledTimes(1);
     expect(deps.github.createIssue).not.toHaveBeenCalled();
     expect(deps.channel.postProposal).toHaveBeenCalledTimes(1);
@@ -190,6 +206,11 @@ describe("executeRemediationWorkflow", () => {
       github_url: "https://github.com/acme/billing-api/issues/77",
     });
     expect(deps.github.createIssue).toHaveBeenCalledTimes(1);
+    expect(deps.github.createIssue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.stringContaining("```diff\nCREATE INDEX idx_x ON t(x);\n```"),
+      }),
+    );
     expect(deps.github.createDraftPr).not.toHaveBeenCalled();
   });
 
@@ -230,6 +251,9 @@ describe("executeRemediationWorkflow", () => {
     });
     expect(deps.github.createDraftPr).not.toHaveBeenCalled();
     expect(deps.github.createIssue).not.toHaveBeenCalled();
+    expect(deps.incidentSession.complete).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "open" }),
+    );
   });
 
   it("handles dismissal and timeout cleanly without GitHub writes", async () => {

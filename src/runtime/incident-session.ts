@@ -2,12 +2,22 @@ import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
 import type { ChannelThreadRef, Finding, Proposal } from "../domain/types.js";
 import type { Env } from "../env.js";
-import { IncidentStateStore } from "./incident-state.js";
+import {
+  IncidentStateStore,
+  TenantOwnershipError,
+} from "./incident-state.js";
 
 const threadRefSchema = z.object({
   channel_kind: z.string().min(1),
   channel_id: z.string(),
   thread_id: z.string(),
+});
+
+const costEstimateSchema = z.object({
+  estimated_usd: z.number(),
+  quota_percent: z.number().nullable(),
+  pricing_as_of: z.string().min(1),
+  is_estimate: z.literal(true),
 });
 
 const ingestFindingSchema = z.object({
@@ -29,6 +39,7 @@ const ingestFindingSchema = z.object({
     title: z.string().min(1),
     summary: z.string().min(1),
     evidence: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
+    cost_estimate: costEstimateSchema.optional(),
     detected_at: z.string().min(1),
   }),
   thread: threadRefSchema.optional(),
@@ -147,14 +158,24 @@ export class IncidentSession extends DurableObject<Env> {
     if (!parsed.ok) {
       return parsed.response;
     }
-    const result = this.#store.ingestFinding({
-      tenant_id: parsed.data.tenant_id,
-      finding: parsed.data.finding as Finding,
-      ...(parsed.data.thread
-        ? { thread: parsed.data.thread as ChannelThreadRef }
-        : {}),
-    });
-    return Response.json({ ok: true, ...result });
+    try {
+      const result = this.#store.ingestFinding({
+        tenant_id: parsed.data.tenant_id,
+        finding: parsed.data.finding as Finding,
+        ...(parsed.data.thread
+          ? { thread: parsed.data.thread as ChannelThreadRef }
+          : {}),
+      });
+      return Response.json({ ok: true, ...result });
+    } catch (error) {
+      if (error instanceof TenantOwnershipError) {
+        return Response.json(
+          { error: "tenant_mismatch", message: error.message },
+          { status: 403 },
+        );
+      }
+      throw error;
+    }
   }
 
   async #handleUpdateThread(request: Request): Promise<Response> {

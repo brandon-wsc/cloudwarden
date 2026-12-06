@@ -125,6 +125,9 @@ function buildIssueBody(
     lines.push("", "### Suggested Changes");
     for (const change of proposal.file_changes) {
       lines.push(`- \`${change.path}\`: ${change.summary}`);
+      if (change.diff) {
+        lines.push("", "```diff", change.diff, "```");
+      }
     }
   }
   return lines.join("\n");
@@ -224,7 +227,15 @@ async function handleRejection(
   deps: RemediationRunnerDeps,
   reason: string,
 ): Promise<RemediationWorkflowResult> {
-  await step.do("record-rejected-decision", async () => {
+  await step.do("reset-incident-after-rejection", async () => {
+    await deps.incidentSession.complete({
+      status: "open",
+      event_id: `rejected:${params.proposal.proposal_id}:${reason}`,
+      actor_id: "cloudwarden",
+      note: `Proposal decision rejected (${reason}); reopened incident.`,
+    });
+  });
+  await step.do("notify-rejected-decision", async () => {
     if (deps.channel) {
       await deps.channel.postMessage(
         params.thread,
@@ -298,24 +309,34 @@ async function runApprovedRemediation(
     return handleRejection(params, step, deps, "github_app_not_configured");
   }
   const github = deps.github;
-  const writeOutcome = await step.do("execute-gitops-remediation", async () => {
+
+  await step.do("record-approved-decision", async () => {
     await deps.incidentSession.recordDecision(decision);
-    const outcome = await executeGitHubWrite(params, github, decision.actor_id);
+  });
+
+  const writeOutcome = await step.do("execute-github-write", async () =>
+    executeGitHubWrite(params, github, decision.actor_id),
+  );
+
+  await step.do("complete-incident-session", async () => {
     await deps.incidentSession.complete({
       status: "remediated",
       event_id: `complete:${decision.event_id}`,
       actor_id: decision.actor_id,
-      result_url: outcome.result.url,
+      result_url: writeOutcome.result.url,
     });
-    if (deps.channel) {
-      const label =
-        outcome.action_kind === "issue" ? "GitHub Issue" : "GitHub Draft PR";
-      await deps.channel.postMessage(
-        params.thread,
-        `Approved by ${decision.actor_id}. Opened ${label} #${outcome.result.number}: ${outcome.result.url}`,
-      );
+  });
+
+  await step.do("notify-channel-result", async () => {
+    if (!deps.channel) {
+      return;
     }
-    return outcome;
+    const label =
+      writeOutcome.action_kind === "issue" ? "GitHub Issue" : "GitHub Draft PR";
+    await deps.channel.postMessage(
+      params.thread,
+      `Approved by ${decision.actor_id}. Opened ${label} #${writeOutcome.result.number}: ${writeOutcome.result.url}`,
+    );
   });
 
   return {
