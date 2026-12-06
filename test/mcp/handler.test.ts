@@ -96,6 +96,9 @@ describe("Stateless /mcp surface (ADR 0002)", () => {
     expect(listBody.result.tools.map((t) => t.name)).toEqual([
       "list_targets",
       "estimate_rate_card_cost",
+      "get_rate_card",
+      "check_protected_paths",
+      "get_ai_budget_status",
     ]);
 
     const callRes = await handleMcpRequest(

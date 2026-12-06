@@ -1,9 +1,13 @@
 import { z } from "zod";
+import { resolveRemediationAction } from "../domain/protected-paths.js";
 import { estimateUsageCost, loadDefaultRateCard } from "../domain/rate-card.js";
 import type { TargetRegistryEntry } from "../domain/types.js";
+import type { DailyBudgetStatus } from "../ports/ai-gateway.js";
 
 export interface ToolContext {
+  readonly tenantId?: string;
   readonly targets: readonly TargetRegistryEntry[];
+  readonly aiBudget?: DailyBudgetStatus | null;
 }
 
 export interface ToolDefinition<TInput extends z.ZodType = z.ZodType> {
@@ -64,6 +68,13 @@ const estimateCostInputSchema = z.strictObject({
   plan: z.enum(["free", "paid"]),
 });
 
+const emptyInputSchema = z.strictObject({});
+
+const checkProtectedPathsInputSchema = z.strictObject({
+  changed_paths: z.array(z.string().min(1)).min(1),
+  protected_paths: z.array(z.string().min(1)),
+});
+
 export function createDefaultToolRegistry(): ToolRegistry {
   const registry = new ToolRegistry();
 
@@ -90,6 +101,50 @@ export function createDefaultToolRegistry(): ToolRegistry {
     inputSchema: estimateCostInputSchema,
     async execute(input) {
       return estimateUsageCost(input, loadDefaultRateCard());
+    },
+  });
+
+  registry.register({
+    name: "get_rate_card",
+    description:
+      "Return the versioned Cloudflare Developer Platform Rate Card (pricing_as_of and published unit prices).",
+    inputSchema: emptyInputSchema,
+    async execute() {
+      return loadDefaultRateCard();
+    },
+  });
+
+  registry.register({
+    name: "check_protected_paths",
+    description:
+      "Evaluate whether proposed file changes touch Protected Paths and must downgrade from Draft PR to GitHub Issue (ADR 0001).",
+    inputSchema: checkProtectedPathsInputSchema,
+    async execute(input) {
+      return resolveRemediationAction(
+        input.changed_paths,
+        input.protected_paths,
+      );
+    },
+  });
+
+  registry.register({
+    name: "get_ai_budget_status",
+    description:
+      "Return the current Tenant AI Gateway daily USD spend and circuit-breaker cap status.",
+    inputSchema: emptyInputSchema,
+    async execute(_input, context) {
+      const budget = context.aiBudget
+        ? {
+            date_utc: context.aiBudget.date_utc,
+            spent_usd: context.aiBudget.spent_usd,
+            cap_usd: context.aiBudget.cap_usd,
+            tripped: context.aiBudget.tripped,
+          }
+        : null;
+      return {
+        configured: Boolean(budget),
+        budget,
+      };
     },
   });
 
