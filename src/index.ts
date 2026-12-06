@@ -1,16 +1,22 @@
+import {
+  AiBudgetGuard,
+  DEFAULT_GLOBAL_AI_DAILY_BUDGET_USD,
+  DEFAULT_TENANT_AI_DAILY_BUDGET_USD,
+  parseBudgetUsd,
+  TenantStoreAiSpendAdapter,
+} from "./ai/budget-guard.js";
 import { ChannelRegistry } from "./channels/registry.js";
 import {
   parseAllowedApproverIds,
   SlackAdapter,
 } from "./channels/slack/adapter.js";
-import {
-  MemoryEventDedupStore,
-} from "./channels/types.js";
+import { MemoryEventDedupStore } from "./channels/types.js";
 import { runScheduledDetection } from "./detection/cron-runner.js";
 import { parseTargetsRegistry } from "./domain/target-config.js";
 import type { Finding, Target } from "./domain/types.js";
 import type { Env } from "./env.js";
-import { handleMcpRequest } from "./mcp/handler.js";
+import { handleMcpRequest, type McpAuthContext } from "./mcp/handler.js";
+import { D1McpOAuthCodeStore, handleMcpOAuthRequest } from "./mcp/oauth.js";
 import { handleOnboardingRequest } from "./onboarding/routes.js";
 import {
   createAiGatewayForTenant,
@@ -20,7 +26,7 @@ import {
 import { resolveChannelAdapter } from "./runtime/remediation-workflow.js";
 import { D1TenantStore } from "./storage/d1-tenant-store.js";
 import { PullOnlyTargetConfigLoader } from "./telemetry/config-loader.js";
-import { createDefaultToolRegistry } from "./tools/registry.js";
+import { createDefaultToolRegistry, type ToolContext } from "./tools/registry.js";
 
 export { IncidentSession } from "./runtime/incident-session.js";
 export { RemediationWorkflow } from "./runtime/remediation-workflow.js";
@@ -112,6 +118,75 @@ async function handleWebhookRoute(
   return result.ackResponse;
 }
 
+function resolveBaseUrl(request: Request, env: Env): string {
+  return (env.APP_BASE_URL ?? new URL(request.url).origin).replace(/\/+$/, "");
+}
+
+async function resolveMcpToolContext(
+  env: Env,
+  auth: McpAuthContext,
+): Promise<ToolContext> {
+  if (auth.tenantId && env.DB && env.ENCRYPTION_MASTER_KEY) {
+    const store = new D1TenantStore(env.DB, env.ENCRYPTION_MASTER_KEY);
+    const [tenant, targets] = await Promise.all([
+      store.getTenant(auth.tenantId),
+      store.listTargets(auth.tenantId),
+    ]);
+    const guard = new AiBudgetGuard({
+      tenantId: auth.tenantId,
+      tenantCapUsd:
+        tenant?.ai_daily_budget_usd ?? DEFAULT_TENANT_AI_DAILY_BUDGET_USD,
+      globalCapUsd: parseBudgetUsd(
+        env.AI_DAILY_BUDGET_USD,
+        DEFAULT_GLOBAL_AI_DAILY_BUDGET_USD,
+      ),
+      spendStore: new TenantStoreAiSpendAdapter(store),
+    });
+    return {
+      tenantId: auth.tenantId,
+      targets,
+      aiBudget: await guard.evaluate(),
+    };
+  }
+  return { targets: parseTargetsRegistry(env.TARGETS_REGISTRY_JSON) };
+}
+
+async function handleMcpAndOAuthRoutes(
+  pathname: string,
+  request: Request,
+  env: Env,
+): Promise<Response | null> {
+  const baseUrl = resolveBaseUrl(request, env);
+  const oauthResponse = await handleMcpOAuthRequest(request, {
+    baseUrl,
+    ...(env.SESSION_SIGNING_SECRET
+      ? { signingSecret: env.SESSION_SIGNING_SECRET }
+      : {}),
+    codeStore: env.DB ? new D1McpOAuthCodeStore(env.DB) : null,
+  });
+  if (oauthResponse) {
+    return oauthResponse;
+  }
+  if (pathname !== "/mcp") {
+    return null;
+  }
+  return handleMcpRequest(
+    request,
+    {
+      teamDomain: env.CF_ACCESS_TEAM_DOMAIN,
+      audience: env.CF_ACCESS_AUD,
+    },
+    DEFAULT_TOOL_REGISTRY,
+    (auth) => resolveMcpToolContext(env, auth),
+    {
+      ...(env.SESSION_SIGNING_SECRET
+        ? { signingSecret: env.SESSION_SIGNING_SECRET }
+        : {}),
+      resourceMetadataUrl: `${baseUrl}/.well-known/oauth-protected-resource`,
+    },
+  );
+}
+
 export default {
   async fetch(
     request: Request,
@@ -132,16 +207,9 @@ export default {
       return handleWebhookRoute(pathname, request, env, ctx);
     }
 
-    if (pathname === "/mcp") {
-      return handleMcpRequest(
-        request,
-        {
-          teamDomain: env.CF_ACCESS_TEAM_DOMAIN,
-          audience: env.CF_ACCESS_AUD,
-        },
-        DEFAULT_TOOL_REGISTRY,
-        () => ({ targets: parseTargetsRegistry(env.TARGETS_REGISTRY_JSON) }),
-      );
+    const mcpOrOAuth = await handleMcpAndOAuthRoutes(pathname, request, env);
+    if (mcpOrOAuth) {
+      return mcpOrOAuth;
     }
 
     const onboardingResponse = await handleOnboardingRequest(request, env);
